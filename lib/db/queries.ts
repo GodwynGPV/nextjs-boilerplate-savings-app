@@ -1,4 +1,5 @@
 import { eq, desc } from "drizzle-orm";
+import { parseDateOnly, subtractMonths, todayInManila, toISODateString } from "@/lib/dates";
 import { db } from "./index";
 import { accounts, transactions, type AccountAnalytics, type AccountWithAnalytics, type HalfYearStats } from "./schema";
 
@@ -7,6 +8,10 @@ const DEFAULT_ANNUAL_INTEREST_RATE = 0.17;
 
 const MS_PER_DAY = 86_400_000;
 const HALF_YEAR_MONTHS = 6;
+
+function roundToCents(amount: number): number {
+  return Math.round(amount * 100) / 100;
+}
 
 function halfOf(date: Date): 1 | 2 {
   return date.getMonth() < 6 ? 1 : 2;
@@ -74,7 +79,7 @@ function computeAverageMonthlyBalance(
   half: 1 | 2,
 ): number {
   const periodStart = halfStart(year, half);
-  const today = startOfDay(new Date());
+  const today = todayInManila();
   const monthsToCover: { start: Date; end: Date }[] = [];
   for (let i = 0; i < HALF_YEAR_MONTHS; i++) {
     const mStart = new Date(periodStart.getFullYear(), periodStart.getMonth() + i, 1);
@@ -104,13 +109,15 @@ function computeBiannual(
     else buckets.set(key, { year, half, deposited: d.amount });
   }
 
-  const now = new Date();
+  const now = todayInManila();
   const currentYear = now.getFullYear();
   const currentHalf = halfOf(now);
   const currentKey = `${currentYear}-${currentHalf}`;
   if (!buckets.has(currentKey)) {
     buckets.set(currentKey, { year: currentYear, half: currentHalf, deposited: 0 });
   }
+
+  for (const bucket of buckets.values()) bucket.deposited = roundToCents(bucket.deposited);
 
   const history = Array.from(buckets.values()).sort((a, b) => {
     if (a.year !== b.year) return b.year - a.year;
@@ -125,7 +132,7 @@ function computeBiannual(
       year: current.year,
       half: current.half,
       deposited: current.deposited,
-      remaining: limit === null ? null : limit - current.deposited,
+      remaining: limit === null ? null : roundToCents(limit - current.deposited),
     },
     history,
   };
@@ -134,12 +141,13 @@ function computeBiannual(
 function computeAnalytics(
   initialBalance: number,
   members: string[],
-  txns: { type: string; depositorName: string | null; amount: number; date: Date }[],
+  txns: { id: number; type: string; depositorName: string | null; amount: number; date: Date }[],
   owner?: string | null,
   biannualLimit?: number | null,
   annualInterestRate: number = DEFAULT_ANNUAL_INTEREST_RATE,
 ): AccountAnalytics {
-  const sorted = [...txns].sort((a, b) => a.date.getTime() - b.date.getTime());
+  // Same-day transactions count in the order they were entered.
+  const sorted = [...txns].sort((a, b) => a.date.getTime() - b.date.getTime() || a.id - b.id);
 
   const deposits = sorted.filter(t => t.type === "deposit");
   const interests = sorted.filter(t => t.type === "interest");
@@ -159,6 +167,11 @@ function computeAnalytics(
     if (t.type === "deposit" && t.depositorName) {
       contributed[t.depositorName] = (contributed[t.depositorName] ?? 0) + t.amount;
     } else if (t.type === "interest") {
+      // Shares come from balances before this payout. Adding the owner's cut first
+      // would count it twice and hand out more than was earned.
+      const balances = members.map(
+        name => initialBalance / members.length + (contributed[name] ?? 0) + (interestAllocated[name] ?? 0),
+      );
       let distributable = t.amount;
 
       // 30% account owner tax goes to the owner first
@@ -175,12 +188,9 @@ function computeAnalytics(
         runningInterest;
 
       if (snapshotTotal > 0) {
-        for (const name of members) {
-          const snapShare =
-            (initialBalance / members.length + (contributed[name] ?? 0) + (interestAllocated[name] ?? 0)) /
-            snapshotTotal;
-          interestAllocated[name] = (interestAllocated[name] ?? 0) + distributable * snapShare;
-        }
+        members.forEach((name, i) => {
+          interestAllocated[name] = (interestAllocated[name] ?? 0) + distributable * (balances[i] / snapshotTotal);
+        });
       }
       runningInterest += t.amount;
     }
@@ -200,9 +210,9 @@ function computeAnalytics(
     };
   });
 
-  const now = new Date();
-  const oneMonthAgo = new Date(now.getFullYear(), now.getMonth() - 1, now.getDate());
-  const oneYearAgo = new Date(now.getFullYear() - 1, now.getMonth(), now.getDate());
+  const now = todayInManila();
+  const oneMonthAgo = subtractMonths(now, 1);
+  const oneYearAgo = subtractMonths(now, 12);
 
   function balanceAtDate(date: Date): number {
     const before = sorted.filter(t => t.date <= date);
@@ -232,14 +242,14 @@ function computeAnalytics(
   // Last interest
   const lastInterestTxn = interests.length > 0 ? interests[interests.length - 1] : null;
   const lastInterest = lastInterestTxn
-    ? { date: lastInterestTxn.date.toISOString().slice(0, 10), amount: lastInterestTxn.amount }
+    ? { date: toISODateString(lastInterestTxn.date), amount: lastInterestTxn.amount }
     : null;
 
   // Effective yield = annualized return based on all-time ADB
   let effectiveYield: number | null = null;
   if (sorted.length > 0 && totalInterest > 0) {
     const firstDate = startOfDay(sorted[0].date);
-    const today = startOfDay(new Date());
+    const today = todayInManila();
     const days = Math.floor((today.getTime() - firstDate.getTime()) / MS_PER_DAY) + 1;
     if (days >= 30) {
       const allTimeADB = adbOverPeriod(initialBalance, sortedAmountDate, firstDate, today);
@@ -285,19 +295,20 @@ function computeAnalytics(
   };
 }
 
-function rowsToAnalytics(
+export function rowsToAnalytics(
   initialBalance: string,
   members: string[],
-  rows: { type: string; depositorName: string | null; amount: string; date: string }[],
+  rows: { id: number; type: string; depositorName: string | null; amount: string; date: string }[],
   owner?: string | null,
   biannualLimit?: string | null,
   annualInterestRate?: string | null,
 ): AccountAnalytics {
   const txns = rows.map(r => ({
+    id: r.id,
     type: r.type,
     depositorName: r.depositorName,
     amount: parseFloat(r.amount),
-    date: new Date(r.date),
+    date: parseDateOnly(r.date),
   }));
   const limit = biannualLimit == null ? null : parseFloat(biannualLimit);
   const rate = annualInterestRate == null ? DEFAULT_ANNUAL_INTEREST_RATE : parseFloat(annualInterestRate);
@@ -346,8 +357,16 @@ export async function updateAccount(id: number, data: { name?: string; owner?: s
 }
 
 export async function deleteAccount(id: number) {
-  await db.delete(transactions).where(eq(transactions.accountId, id));
-  await db.delete(accounts).where(eq(accounts.id, id));
+  // All or nothing, so a failure can't wipe the history but keep the account.
+  await db.transaction(async tx => {
+    await tx.delete(transactions).where(eq(transactions.accountId, id));
+    await tx.delete(accounts).where(eq(accounts.id, id));
+  });
+}
+
+export async function accountExists(id: number): Promise<boolean> {
+  const rows = await db.select({ id: accounts.id }).from(accounts).where(eq(accounts.id, id));
+  return rows.length > 0;
 }
 
 export async function getTransactions(accountId: number) {

@@ -2,6 +2,14 @@ import { pgTable, text, serial, integer, timestamp, numeric, date } from "drizzl
 import { relations } from "drizzle-orm";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
+import { isDateString } from "@/lib/dates";
+
+const amountSchema = z
+  .union([z.string(), z.number()])
+  .refine(v => String(v).trim() !== "" && Number.isFinite(Number(v)) && Number(v) > 0, "Amount must be positive")
+  .transform(String);
+const dateSchema = z.string().refine(isDateString, "Invalid date");
+const hasChanges = (data: object) => Object.values(data).some(v => v !== undefined);
 
 export const accounts = pgTable("accounts", {
   id: serial("id").primaryKey(),
@@ -43,28 +51,30 @@ export const insertAccountSchema = createInsertSchema(accounts)
     owner: z.string().nullable().optional(),
     biannualLimit: z.union([z.string(), z.number()]).transform(String).nullable().optional(),
     annualInterestRate: z.union([z.string(), z.number()]).transform(String).optional(),
-  });
+  })
+  .refine(a => !a.owner || a.members.includes(a.owner), { path: ["owner"], message: "Owner must be one of the members" });
 
 export const insertTransactionSchema = createInsertSchema(transactions)
   .omit({ id: true, createdAt: true })
   .extend({
-    amount: z.union([z.string(), z.number()]).transform(String),
+    amount: amountSchema,
+    date: dateSchema,
     depositorName: z.string().nullable().optional(),
   });
 
 export const updateTransactionSchema = z.object({
   type: z.enum(["deposit", "interest"]).optional(),
   depositorName: z.string().nullable().optional(),
-  amount: z.union([z.string(), z.number()]).transform(String).optional(),
-  date: z.string().optional(),
-});
+  amount: amountSchema.optional(),
+  date: dateSchema.optional(),
+}).refine(hasChanges, "Nothing to update");
 
 export const updateAccountSchema = z.object({
   name: z.string().min(1).transform(s => s.trim()).optional(),
   owner: z.string().nullable().optional(),
   biannualLimit: z.union([z.string(), z.number()]).transform(v => v === "" ? null : String(v)).nullable().optional(),
   annualInterestRate: z.union([z.string(), z.number()]).transform(v => String(v)).optional(),
-});
+}).refine(hasChanges, "Nothing to update");
 
 export type Account = typeof accounts.$inferSelect;
 export type InsertAccount = z.infer<typeof insertAccountSchema>;
