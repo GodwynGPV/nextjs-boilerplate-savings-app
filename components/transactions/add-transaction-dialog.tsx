@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { useForm } from "react-hook-form";
+import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { Plus } from "lucide-react";
@@ -16,13 +16,13 @@ import { toISODateString } from "@/lib/utils";
 
 const depositSchema = z.object({
   depositorName: z.string().min(1, "Select a depositor"),
-  amount: z.string().min(1).refine(v => parseFloat(v) > 0, "Amount must be positive"),
-  date: z.string().min(1),
+  amount: z.string().refine(v => parseFloat(v) > 0, "Amount must be positive"),
+  date: z.string().min(1, "Pick a date"),
 });
 
 const interestSchema = z.object({
-  amount: z.string().min(1).refine(v => parseFloat(v) > 0, "Amount must be positive"),
-  date: z.string().min(1),
+  amount: z.string().refine(v => parseFloat(v) > 0, "Amount must be positive"),
+  date: z.string().min(1, "Pick a date"),
 });
 
 type DepositData = z.infer<typeof depositSchema>;
@@ -40,28 +40,39 @@ export function AddTransactionDialog({ accountId, members }: Props) {
 
   const depositForm = useForm<DepositData>({
     resolver: zodResolver(depositSchema),
-    defaultValues: { date: today },
+    defaultValues: { depositorName: "", amount: "", date: today },
   });
 
   const interestForm = useForm<InterestData>({
     resolver: zodResolver(interestSchema),
-    defaultValues: { date: today },
+    defaultValues: { amount: "", date: today },
   });
+
+  const depositorName = useWatch({ control: depositForm.control, name: "depositorName" });
+
+  // Start fresh each time, so a cancelled entry can't leak into the next one.
+  function handleOpenChange(next: boolean) {
+    if (next) {
+      depositForm.reset({ depositorName: "", amount: "", date: toISODateString(new Date()) });
+      interestForm.reset({ amount: "", date: toISODateString(new Date()) });
+    }
+    setOpen(next);
+  }
 
   function onDepositSubmit(data: DepositData) {
     mutate({ type: "deposit", ...data }, {
-      onSuccess: () => { depositForm.reset({ date: today }); setOpen(false); },
+      onSuccess: () => setOpen(false),
     });
   }
 
   function onInterestSubmit(data: InterestData) {
     mutate({ type: "interest", depositorName: null, ...data }, {
-      onSuccess: () => { interestForm.reset({ date: today }); setOpen(false); },
+      onSuccess: () => setOpen(false),
     });
   }
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>
         <Button size="sm"><Plus className="h-4 w-4" /> Add Transaction</Button>
       </DialogTrigger>
@@ -79,7 +90,7 @@ export function AddTransactionDialog({ accountId, members }: Props) {
             <form onSubmit={depositForm.handleSubmit(onDepositSubmit)} className="space-y-4 pt-2">
               <div className="space-y-2">
                 <Label>Depositor</Label>
-                <Select onValueChange={v => depositForm.setValue("depositorName", v)}>
+                <Select value={depositorName} onValueChange={v => depositForm.setValue("depositorName", v, { shouldValidate: true })}>
                   <SelectTrigger>
                     <SelectValue placeholder="Select depositor" />
                   </SelectTrigger>
@@ -101,6 +112,9 @@ export function AddTransactionDialog({ accountId, members }: Props) {
               <div className="space-y-2">
                 <Label htmlFor="d-date">Date</Label>
                 <Input id="d-date" type="date" {...depositForm.register("date")} />
+                {depositForm.formState.errors.date && (
+                  <p className="text-sm text-destructive">{depositForm.formState.errors.date.message}</p>
+                )}
               </div>
               <Button type="submit" className="w-full" disabled={isPending}>
                 {isPending ? "Adding…" : "Add Deposit"}
@@ -120,6 +134,9 @@ export function AddTransactionDialog({ accountId, members }: Props) {
               <div className="space-y-2">
                 <Label htmlFor="i-date">Date</Label>
                 <Input id="i-date" type="date" {...interestForm.register("date")} />
+                {interestForm.formState.errors.date && (
+                  <p className="text-sm text-destructive">{interestForm.formState.errors.date.message}</p>
+                )}
               </div>
               <Button type="submit" className="w-full" disabled={isPending}>
                 {isPending ? "Adding…" : "Add Interest"}

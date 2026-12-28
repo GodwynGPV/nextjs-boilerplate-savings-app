@@ -35,7 +35,7 @@ export function ContributionChart({ analytics }: { analytics: AccountAnalytics }
             />
             <YAxis
               tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
-              tickFormatter={v => `₱${(v / 1000).toFixed(0)}k`}
+              tickFormatter={v => (v >= 1000 ? `₱${+(v / 1000).toFixed(1)}k` : `₱${v}`)}
               axisLine={false}
               tickLine={false}
             />

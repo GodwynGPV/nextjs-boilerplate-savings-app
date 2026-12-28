@@ -6,9 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { formatCurrency } from "@/lib/utils";
-import type { Transaction } from "@/lib/db/schema";
-
-type TxnWithAccount = Transaction & { account: { id: number; name: string } };
+import type { CalendarTransaction as TxnWithAccount } from "@/hooks/use-transactions";
 
 function groupByDate(transactions: TxnWithAccount[]): Record<string, TxnWithAccount[]> {
   return transactions.reduce((acc, t) => {
@@ -134,7 +132,7 @@ export function TransactionCalendar({ transactions }: { transactions: TxnWithAcc
                         +{formatCurrency(parseFloat(txn.amount))}
                       </span>
                     </div>
-                    <p className="text-xs text-muted-foreground">{txn.account.name}</p>
+                    <p className="text-xs text-muted-foreground">{txn.account?.name ?? "Deleted account"}</p>
                   </div>
                 ))}
                 <div className="pt-2 border-t">
