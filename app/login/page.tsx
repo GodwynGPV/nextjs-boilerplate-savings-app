@@ -1,11 +1,11 @@
 "use client";
 
 import { useState, FormEvent } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { Suspense } from "react";
+import { safeRedirectPath } from "@/lib/safe-redirect";
 
 function LoginForm() {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -24,11 +24,10 @@ function LoginForm() {
       });
 
       if (res.ok) {
-        const from = searchParams.get("from") ?? "/";
-        router.push(from);
-        router.refresh();
+        // Full page load: the router has cached "go to /login" from before we were signed in.
+        window.location.assign(safeRedirectPath(searchParams.get("from")));
       } else {
-        setError("Incorrect password.");
+        setError(res.status === 401 ? "Incorrect password." : "Something went wrong. Please try again.");
         setLoading(false);
       }
     } catch {

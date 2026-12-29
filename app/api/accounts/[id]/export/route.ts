@@ -1,12 +1,13 @@
 import { NextRequest } from "next/server";
+import { parseId } from "@/lib/parse-id";
 import { getAccount, getTransactions } from "@/lib/db/queries";
 
 export async function GET(
   _request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const { id } = await params;
-  const accountId = parseInt(id);
+  const accountId = parseId((await params).id);
+  if (accountId === null) return Response.json({ error: "Not found" }, { status: 404 });
 
   const [account, transactions] = await Promise.all([
     getAccount(accountId),
@@ -16,11 +17,12 @@ export async function GET(
   if (!account) return Response.json({ error: "Not found" }, { status: 404 });
 
   const rows = [
-    ["Date", "Type", "Depositor", "Amount (PHP)"],
+    ["Date", "Type", "Depositor", "Transferred To", "Amount (PHP)"],
     ...transactions.map(t => [
       t.date,
       t.type,
       t.depositorName ?? "",
+      t.recipientName ?? "",
       t.amount,
     ]),
   ];

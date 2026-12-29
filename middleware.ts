@@ -13,6 +13,9 @@ export function middleware(request: NextRequest) {
   const secret = process.env.SESSION_SECRET;
 
   if (!secret || session !== secret) {
+    if (pathname.startsWith("/api/")) {
+      return NextResponse.json({ error: "Please log in again." }, { status: 401 });
+    }
     const loginUrl = new URL("/login", request.url);
     loginUrl.searchParams.set("from", pathname);
     return NextResponse.redirect(loginUrl);

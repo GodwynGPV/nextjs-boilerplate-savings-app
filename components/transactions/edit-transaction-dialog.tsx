@@ -10,18 +10,19 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { TransferForm, type TransferData } from "./transfer-form";
 import { useUpdateTransaction } from "@/hooks/use-transactions";
 import type { Transaction } from "@/lib/db/schema";
 
 const depositSchema = z.object({
   depositorName: z.string().min(1, "Select a depositor"),
-  amount: z.string().min(1).refine(v => parseFloat(v) > 0, "Amount must be positive"),
-  date: z.string().min(1),
+  amount: z.string().refine(v => parseFloat(v) > 0, "Amount must be positive"),
+  date: z.string().min(1, "Pick a date"),
 });
 
 const interestSchema = z.object({
-  amount: z.string().min(1).refine(v => parseFloat(v) > 0, "Amount must be positive"),
-  date: z.string().min(1),
+  amount: z.string().refine(v => parseFloat(v) > 0, "Amount must be positive"),
+  date: z.string().min(1, "Pick a date"),
 });
 
 type DepositData = z.infer<typeof depositSchema>;
@@ -59,7 +60,7 @@ export function EditTransactionDialog({ accountId, transaction, members }: Props
       depositForm.reset({ depositorName: transaction.depositorName ?? "", amount: transaction.amount, date: transaction.date });
       interestForm.reset({ amount: transaction.amount, date: transaction.date });
     }
-  }, [open, transaction]);
+  }, [open, transaction, depositForm, interestForm]);
 
   function onDepositSubmit(data: DepositData) {
     mutate({ id: transaction.id, data: { type: "deposit", ...data } }, {
@@ -69,6 +70,12 @@ export function EditTransactionDialog({ accountId, transaction, members }: Props
 
   function onInterestSubmit(data: InterestData) {
     mutate({ id: transaction.id, data: { type: "interest", depositorName: null, ...data } }, {
+      onSuccess: () => setOpen(false),
+    });
+  }
+
+  function onTransferSubmit(data: TransferData) {
+    mutate({ id: transaction.id, data }, {
       onSuccess: () => setOpen(false),
     });
   }
@@ -85,13 +92,26 @@ export function EditTransactionDialog({ accountId, transaction, members }: Props
           <DialogTitle>Edit Transaction</DialogTitle>
         </DialogHeader>
 
-        {transaction.type === "deposit" ? (
+        {transaction.type === "transfer" ? (
+          <TransferForm
+            members={members}
+            defaultValues={{
+              depositorName: transaction.depositorName ?? "",
+              recipientName: transaction.recipientName ?? "",
+              amount: transaction.amount,
+              date: transaction.date,
+            }}
+            submitLabel="Save Changes"
+            isPending={isPending}
+            onSubmit={onTransferSubmit}
+          />
+        ) : transaction.type === "deposit" ? (
           <form onSubmit={depositForm.handleSubmit(onDepositSubmit)} className="space-y-4 pt-2">
             <div className="space-y-2">
               <Label>Depositor</Label>
               <Select
                 defaultValue={transaction.depositorName ?? undefined}
-                onValueChange={v => depositForm.setValue("depositorName", v)}
+                onValueChange={v => depositForm.setValue("depositorName", v, { shouldValidate: true })}
               >
                 <SelectTrigger>
                   <SelectValue placeholder="Select depositor" />
@@ -114,6 +134,9 @@ export function EditTransactionDialog({ accountId, transaction, members }: Props
             <div className="space-y-2">
               <Label htmlFor="edit-d-date">Date</Label>
               <Input id="edit-d-date" type="date" {...depositForm.register("date")} />
+              {depositForm.formState.errors.date && (
+                <p className="text-sm text-destructive">{depositForm.formState.errors.date.message}</p>
+              )}
             </div>
             <Button type="submit" className="w-full" disabled={isPending}>
               {isPending ? "Saving…" : "Save Changes"}
@@ -131,6 +154,9 @@ export function EditTransactionDialog({ accountId, transaction, members }: Props
             <div className="space-y-2">
               <Label htmlFor="edit-i-date">Date</Label>
               <Input id="edit-i-date" type="date" {...interestForm.register("date")} />
+              {interestForm.formState.errors.date && (
+                <p className="text-sm text-destructive">{interestForm.formState.errors.date.message}</p>
+              )}
             </div>
             <Button type="submit" className="w-full" disabled={isPending}>
               {isPending ? "Saving…" : "Save Changes"}

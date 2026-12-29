@@ -2,6 +2,14 @@ import { pgTable, text, serial, integer, timestamp, numeric, date } from "drizzl
 import { relations } from "drizzle-orm";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
+import { isDateString } from "@/lib/dates";
+
+const amountSchema = z
+  .union([z.string(), z.number()])
+  .refine(v => String(v).trim() !== "" && Number.isFinite(Number(v)) && Number(v) > 0, "Amount must be positive")
+  .transform(String);
+const dateSchema = z.string().refine(isDateString, "Invalid date");
+const hasChanges = (data: object) => Object.values(data).some(v => v !== undefined);
 
 export const accounts = pgTable("accounts", {
   id: serial("id").primaryKey(),
@@ -17,8 +25,10 @@ export const accounts = pgTable("accounts", {
 export const transactions = pgTable("transactions", {
   id: serial("id").primaryKey(),
   accountId: integer("account_id").notNull(),
-  type: text("type", { enum: ["deposit", "interest"] }).notNull(),
+  type: text("type", { enum: ["deposit", "interest", "transfer"] }).notNull(),
+  // For a transfer, depositorName is who the money comes from and recipientName who gets it.
   depositorName: text("depositor_name"),
+  recipientName: text("recipient_name"),
   amount: numeric("amount", { precision: 12, scale: 2 }).notNull(),
   date: date("date").notNull(),
   createdAt: timestamp("created_at").defaultNow(),
@@ -43,28 +53,32 @@ export const insertAccountSchema = createInsertSchema(accounts)
     owner: z.string().nullable().optional(),
     biannualLimit: z.union([z.string(), z.number()]).transform(String).nullable().optional(),
     annualInterestRate: z.union([z.string(), z.number()]).transform(String).optional(),
-  });
+  })
+  .refine(a => !a.owner || a.members.includes(a.owner), { path: ["owner"], message: "Owner must be one of the members" });
 
 export const insertTransactionSchema = createInsertSchema(transactions)
   .omit({ id: true, createdAt: true })
   .extend({
-    amount: z.union([z.string(), z.number()]).transform(String),
+    amount: amountSchema,
+    date: dateSchema,
     depositorName: z.string().nullable().optional(),
+    recipientName: z.string().nullable().optional(),
   });
 
 export const updateTransactionSchema = z.object({
-  type: z.enum(["deposit", "interest"]).optional(),
+  type: z.enum(["deposit", "interest", "transfer"]).optional(),
   depositorName: z.string().nullable().optional(),
-  amount: z.union([z.string(), z.number()]).transform(String).optional(),
-  date: z.string().optional(),
-});
+  recipientName: z.string().nullable().optional(),
+  amount: amountSchema.optional(),
+  date: dateSchema.optional(),
+}).refine(hasChanges, "Nothing to update");
 
 export const updateAccountSchema = z.object({
   name: z.string().min(1).transform(s => s.trim()).optional(),
   owner: z.string().nullable().optional(),
   biannualLimit: z.union([z.string(), z.number()]).transform(v => v === "" ? null : String(v)).nullable().optional(),
   annualInterestRate: z.union([z.string(), z.number()]).transform(v => String(v)).optional(),
-});
+}).refine(hasChanges, "Nothing to update");
 
 export type Account = typeof accounts.$inferSelect;
 export type InsertAccount = z.infer<typeof insertAccountSchema>;
@@ -86,6 +100,8 @@ export interface AccountAnalytics {
   contributors: {
     name: string;
     totalContributed: number;
+    /** Received from other members minus sent to them. */
+    netTransfers: number;
     ownershipPercentage: number;
     allocatedInterest: number;
     totalValue: number;

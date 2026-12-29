@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { LayoutDashboard, Calendar, LogOut } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -12,11 +12,11 @@ const navLinks = [
 
 export function LayoutShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const router = useRouter();
 
   async function handleLogout() {
     await fetch("/api/auth/logout", { method: "POST" });
-    router.push("/login");
+    // Full page load, so no account data stays in memory after logging out.
+    window.location.assign("/login");
   }
 
   return (

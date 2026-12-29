@@ -6,9 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { formatCurrency } from "@/lib/utils";
-import type { Transaction } from "@/lib/db/schema";
-
-type TxnWithAccount = Transaction & { account: { id: number; name: string } };
+import type { CalendarTransaction as TxnWithAccount } from "@/hooks/use-transactions";
 
 function groupByDate(transactions: TxnWithAccount[]): Record<string, TxnWithAccount[]> {
   return transactions.reduce((acc, t) => {
@@ -84,6 +82,7 @@ export function TransactionCalendar({ transactions }: { transactions: TxnWithAcc
                 const txns = byDate[key] ?? [];
                 const hasDeposit = txns.some(t => t.type === "deposit");
                 const hasInterest = txns.some(t => t.type === "interest");
+                const hasTransfer = txns.some(t => t.type === "transfer");
                 const isSelected = selectedDate === key;
 
                 return (
@@ -99,6 +98,7 @@ export function TransactionCalendar({ transactions }: { transactions: TxnWithAcc
                       <div className="flex gap-0.5 mt-0.5">
                         {hasDeposit && <div className="w-1.5 h-1.5 rounded-full bg-indigo-500" />}
                         {hasInterest && <div className="w-1.5 h-1.5 rounded-full bg-green-500" />}
+                        {hasTransfer && <div className="w-1.5 h-1.5 rounded-full bg-violet-500" />}
                       </div>
                     )}
                   </button>
@@ -125,22 +125,22 @@ export function TransactionCalendar({ transactions }: { transactions: TxnWithAcc
                   <div key={txn.id} className="space-y-1">
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2">
-                        <Badge variant={txn.type === "interest" ? "secondary" : "default"} className="text-xs capitalize">
+                        <Badge variant={txn.type === "deposit" ? "default" : "secondary"} className="text-xs capitalize">
                           {txn.type}
                         </Badge>
-                        {txn.depositorName && <span className="text-sm font-medium">{txn.depositorName}</span>}
+                        {txn.depositorName && <span className="text-sm font-medium">{txn.depositorName}{txn.recipientName && ` → ${txn.recipientName}`}</span>}
                       </div>
                       <span className={`text-sm font-semibold ${txn.type === "interest" ? "text-green-600" : ""}`}>
-                        +{formatCurrency(parseFloat(txn.amount))}
+                        {txn.type === "transfer" ? "" : "+"}{formatCurrency(parseFloat(txn.amount))}
                       </span>
                     </div>
-                    <p className="text-xs text-muted-foreground">{txn.account.name}</p>
+                    <p className="text-xs text-muted-foreground">{txn.account?.name ?? "Deleted account"}</p>
                   </div>
                 ))}
                 <div className="pt-2 border-t">
                   <div className="flex justify-between text-sm">
-                    <span className="font-medium">Total</span>
-                    <span className="font-bold">{formatCurrency(selectedTxns.reduce((s, t) => s + parseFloat(t.amount), 0))}</span>
+                    <span className="font-medium">Total added</span>
+                    <span className="font-bold">{formatCurrency(selectedTxns.reduce((s, t) => (t.type === "transfer" ? s : s + parseFloat(t.amount)), 0))}</span>
                   </div>
                 </div>
               </div>

@@ -16,6 +16,7 @@ import { AddTransactionDialog } from "@/components/transactions/add-transaction-
 import { TransactionHistory } from "@/components/transactions/transaction-history";
 import { useAccount, useDeleteAccount, useUpdateAccount } from "@/hooks/use-accounts";
 import { useTransactions } from "@/hooks/use-transactions";
+import { ApiError } from "@/lib/fetch-json";
 import { formatCurrency, formatDate } from "@/lib/utils";
 
 function SectionEyebrow({ children }: { children: React.ReactNode }) {
@@ -37,27 +38,22 @@ function CollapsibleSection({
   defaultOpen?: boolean;
   children: React.ReactNode;
 }) {
-  const [open, setOpen] = useState(defaultOpen);
-  const hydrated = useRef(false);
+  // Only rendered once the account has loaded in the browser, so storage is available.
+  const [open, setOpen] = useState(() => {
+    const saved = storageKey && typeof window !== "undefined" ? window.localStorage.getItem(storageKey) : null;
+    return saved === null ? defaultOpen : saved === "1";
+  });
 
-  useEffect(() => {
-    if (!storageKey || typeof window === "undefined") return;
-    const saved = window.localStorage.getItem(storageKey);
-    if (saved === "1") setOpen(true);
-    else if (saved === "0") setOpen(false);
-    hydrated.current = true;
-  }, [storageKey]);
-
-  useEffect(() => {
-    if (!storageKey || !hydrated.current || typeof window === "undefined") return;
-    window.localStorage.setItem(storageKey, open ? "1" : "0");
-  }, [open, storageKey]);
+  function toggle() {
+    if (storageKey) window.localStorage.setItem(storageKey, open ? "0" : "1");
+    setOpen(!open);
+  }
 
   return (
     <section className="space-y-3">
       <button
         type="button"
-        onClick={() => setOpen(o => !o)}
+        onClick={toggle}
         className="group flex w-full items-center gap-2 text-left"
         aria-expanded={open}
       >
@@ -92,8 +88,8 @@ export default function AccountPage({ params }: { params: Promise<{ id: string }
   const accountId = parseInt(id);
   const router = useRouter();
 
-  const { data: account, isLoading } = useAccount(accountId);
-  const { data: transactions = [] } = useTransactions(accountId);
+  const { data: account, isLoading, error } = useAccount(accountId);
+  const { data: transactions = [], isError: transactionsFailed } = useTransactions(accountId);
   const { mutate: deleteAccount } = useDeleteAccount();
   const { mutate: updateAccount, isPending: isUpdating } = useUpdateAccount();
 
@@ -159,6 +155,10 @@ export default function AccountPage({ params }: { params: Promise<{ id: string }
     );
   }
 
+  if (!account && error && !(error instanceof ApiError && error.status === 404)) {
+    return <p className="text-sm text-destructive">Failed to load this account. Please try refreshing.</p>;
+  }
+
   if (!account) {
     return (
       <div className="flex flex-col items-center justify-center py-24 text-center">
@@ -174,12 +174,11 @@ export default function AccountPage({ params }: { params: Promise<{ id: string }
     );
   }
 
-  const { analytics } = account;
-
   return <AccountView
     account={account}
     accountId={accountId}
     transactions={transactions}
+    transactionsFailed={transactionsFailed}
     editingName={editingName}
     nameValue={nameValue}
     setNameValue={setNameValue}
@@ -197,6 +196,7 @@ function AccountView({
   account,
   accountId,
   transactions,
+  transactionsFailed,
   editingName,
   nameValue,
   setNameValue,
@@ -211,6 +211,7 @@ function AccountView({
   account: NonNullable<ReturnType<typeof useAccount>["data"]>;
   accountId: number;
   transactions: NonNullable<ReturnType<typeof useTransactions>["data"]>;
+  transactionsFailed: boolean;
   editingName: boolean;
   nameValue: string;
   setNameValue: (v: string) => void;
@@ -432,7 +433,11 @@ function AccountView({
           </div>
           <span className="text-xs text-muted-foreground tabular-nums">{transactions.length} total</span>
         </div>
-        <TransactionHistory accountId={accountId} transactions={transactions} members={account.members} />
+        {transactionsFailed ? (
+          <p className="text-sm text-destructive">Failed to load transactions. Please try refreshing.</p>
+        ) : (
+          <TransactionHistory accountId={accountId} transactions={transactions} members={account.members} />
+        )}
       </div>
     </div>
   );

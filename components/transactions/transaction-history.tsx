@@ -19,7 +19,25 @@ interface Props {
   members: string[];
 }
 
-type TypeFilter = "all" | "deposit" | "interest";
+type TypeFilter = "all" | Transaction["type"];
+
+const ROW_STYLES: Record<Transaction["type"], { row: string; dot: string; label: string }> = {
+  deposit: {
+    row: "border-l-[var(--tone-indigo)] hover:bg-[var(--tint-indigo)]/40",
+    dot: "bg-[var(--tone-indigo)]",
+    label: "text-[var(--tone-indigo)]",
+  },
+  interest: {
+    row: "border-l-[var(--tone-amber)] hover:bg-[var(--tint-amber)]/40",
+    dot: "bg-[var(--tone-amber)]",
+    label: "text-[var(--tone-amber)]",
+  },
+  transfer: {
+    row: "border-l-[var(--tone-violet)] hover:bg-[var(--tint-violet)]/40",
+    dot: "bg-[var(--tone-violet)]",
+    label: "text-[var(--tone-violet)]",
+  },
+};
 
 export function TransactionHistory({ accountId, transactions, members }: Props) {
   const { mutate: deleteTransaction } = useDeleteTransaction(accountId);
@@ -36,7 +54,7 @@ export function TransactionHistory({ accountId, transactions, members }: Props) 
   const filtered = useMemo(() => {
     return transactions.filter(t => {
       if (typeFilter !== "all" && t.type !== typeFilter) return false;
-      if (depositorFilter !== "all" && t.depositorName !== depositorFilter) return false;
+      if (depositorFilter !== "all" && t.depositorName !== depositorFilter && t.recipientName !== depositorFilter) return false;
       return true;
     });
   }, [transactions, typeFilter, depositorFilter]);
@@ -54,6 +72,7 @@ export function TransactionHistory({ accountId, transactions, members }: Props) 
             <SelectItem value="all">All types</SelectItem>
             <SelectItem value="deposit">Deposit</SelectItem>
             <SelectItem value="interest">Interest</SelectItem>
+            <SelectItem value="transfer">Transfer</SelectItem>
           </SelectContent>
         </Select>
         <Select value={depositorFilter} onValueChange={setDepositorFilter}>
@@ -102,26 +121,23 @@ export function TransactionHistory({ accountId, transactions, members }: Props) 
           <div className="divide-y divide-border/60">
             {filtered.map(txn => {
               const isInterest = txn.type === "interest";
+              const styles = ROW_STYLES[txn.type];
               return (
                 <div
                   key={txn.id}
-                  className={`flex items-center justify-between px-4 py-3 group border-l-2 transition-colors ${
-                    isInterest
-                      ? "border-l-[var(--tone-amber)] hover:bg-[var(--tint-amber)]/40"
-                      : "border-l-[var(--tone-indigo)] hover:bg-[var(--tint-indigo)]/40"
-                  }`}
+                  className={`flex items-center justify-between px-4 py-3 group border-l-2 transition-colors ${styles.row}`}
                 >
                   <div className="flex items-center gap-3">
-                    <span className={`h-2 w-2 rounded-full ${isInterest ? "bg-[var(--tone-amber)]" : "bg-[var(--tone-indigo)]"}`} />
+                    <span className={`h-2 w-2 rounded-full ${styles.dot}`} />
                     <div>
                       <div className="flex items-center gap-2">
-                        <span className={`text-[10px] uppercase tracking-[0.14em] font-semibold ${
-                          isInterest ? "text-[var(--tone-amber)]" : "text-[var(--tone-indigo)]"
-                        }`}>
+                        <span className={`text-[10px] uppercase tracking-[0.14em] font-semibold ${styles.label}`}>
                           {txn.type}
                         </span>
                         {txn.depositorName && (
-                          <span className="text-sm font-medium">{txn.depositorName}</span>
+                          <span className="text-sm font-medium">
+                            {txn.depositorName}{txn.recipientName && ` → ${txn.recipientName}`}
+                          </span>
                         )}
                       </div>
                       <p className="text-xs text-muted-foreground mt-0.5 tabular-nums">{formatDate(txn.date)}</p>
@@ -131,7 +147,7 @@ export function TransactionHistory({ accountId, transactions, members }: Props) 
                     <span className={`font-display text-base font-medium mr-1 tabular-nums ${
                       isInterest ? "text-[var(--tone-emerald)]" : ""
                     }`}>
-                      +{formatCurrency(parseFloat(txn.amount))}
+                      {txn.type === "transfer" ? "" : "+"}{formatCurrency(parseFloat(txn.amount))}
                     </span>
                     <EditTransactionDialog accountId={accountId} transaction={txn} members={members} />
                     <Button

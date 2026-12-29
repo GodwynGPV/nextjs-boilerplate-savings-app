@@ -11,11 +11,19 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useCreateAccount } from "@/hooks/use-accounts";
 
+function parseMembers(raw: string): string[] {
+  return [...new Set(raw.split(",").map(s => s.trim()).filter(Boolean))];
+}
+
 const schema = z.object({
   name: z.string().min(1, "Name is required"),
   initialBalance: z.string(),
   membersRaw: z.string().min(1, "At least one member is required"),
   owner: z.string(),
+}).refine(d => parseMembers(d.membersRaw).length > 0, {
+  path: ["membersRaw"], message: "At least one member is required",
+}).refine(d => !d.owner.trim() || parseMembers(d.membersRaw).includes(d.owner.trim()), {
+  path: ["owner"], message: "Owner must match one of the members exactly",
 });
 
 type FormData = z.infer<typeof schema>;
@@ -29,7 +37,7 @@ export function CreateAccountDialog() {
   });
 
   function onSubmit(data: FormData) {
-    const members = data.membersRaw.split(",").map(s => s.trim()).filter(Boolean);
+    const members = parseMembers(data.membersRaw);
     const owner = data.owner.trim() || null;
     mutate({ name: data.name, initialBalance: data.initialBalance || "0", members, owner }, {
       onSuccess: () => { reset({ name: "", initialBalance: "0", membersRaw: "Wil, Wyn, Bam", owner: "Bam" }); setOpen(false); },
@@ -65,6 +73,7 @@ export function CreateAccountDialog() {
             <Label htmlFor="owner">Account Owner</Label>
             <Input id="owner" placeholder="e.g. Bam (leave blank for none)" {...register("owner")} />
             <p className="text-xs text-muted-foreground">Owner receives 30% of interest as an account owner tax.</p>
+            {errors.owner && <p className="text-sm text-destructive">{errors.owner.message}</p>}
           </div>
           <Button type="submit" className="w-full" disabled={isPending}>
             {isPending ? "Creating…" : "Create Account"}
