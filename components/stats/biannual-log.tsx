@@ -47,6 +47,7 @@ export function BiannualLog({ history, limit, currentYear, currentHalf, emptyAct
           <div className="space-y-4">
             {history.map(h => {
               const isCurrent = h.year === currentYear && h.half === currentHalf;
+              const { limit } = h;
               const pct = limit && limit > 0 ? Math.min(100, (h.deposited / limit) * 100) : null;
               const over = limit !== null && h.deposited > limit;
               return (

@@ -5,15 +5,16 @@ import { Pencil, Check, X, Info } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { useUpdateAccount } from "@/hooks/use-accounts";
-import { formatCurrency } from "@/lib/utils";
+import { formatCurrency, formatDate } from "@/lib/utils";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 interface Props {
   accountId: number;
   limit: number | null;
+  upcoming: { limit: number | null; from: string } | null;
 }
 
-export function BiannualLimitCard({ accountId, limit }: Props) {
+export function BiannualLimitCard({ accountId, limit, upcoming }: Props) {
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState("");
   const { mutate, isPending } = useUpdateAccount();
@@ -103,6 +104,11 @@ export function BiannualLimitCard({ accountId, limit }: Props) {
           ) : (
             formatCurrency(limit)
           )}
+        </p>
+      )}
+      {upcoming && (
+        <p className="text-xs text-muted-foreground mt-1.5 tabular-nums">
+          {upcoming.limit === null ? "No limit" : formatCurrency(upcoming.limit)} from {formatDate(upcoming.from)}
         </p>
       )}
     </div>

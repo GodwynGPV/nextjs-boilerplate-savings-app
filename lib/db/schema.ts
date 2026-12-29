@@ -18,6 +18,9 @@ export const accounts = pgTable("accounts", {
   members: text("members").array().notNull().default(["Wil", "Wyn", "Bam"]),
   owner: text("owner"),
   biannualLimit: numeric("biannual_limit", { precision: 12, scale: 2 }),
+  // A limit that replaces biannualLimit from a given half-year on. Earlier half-years keep the old one.
+  nextBiannualLimit: numeric("next_biannual_limit", { precision: 12, scale: 2 }),
+  nextBiannualLimitFrom: date("next_biannual_limit_from"),
   annualInterestRate: numeric("annual_interest_rate", { precision: 6, scale: 4 }).notNull().default("0.1700"),
   createdAt: timestamp("created_at").defaultNow(),
 });
@@ -46,7 +49,7 @@ export const transactionsRelations = relations(transactions, ({ one }) => ({
 }));
 
 export const insertAccountSchema = createInsertSchema(accounts)
-  .omit({ id: true, createdAt: true })
+  .omit({ id: true, createdAt: true, nextBiannualLimit: true, nextBiannualLimitFrom: true })
   .extend({
     initialBalance: z.union([z.string(), z.number()]).transform(String).optional().default("0"),
     members: z.array(z.string().min(1)).optional().default(["Wil", "Wyn", "Bam"]),
@@ -90,6 +93,7 @@ export interface HalfYearStats {
   year: number;
   half: 1 | 2;
   deposited: number;
+  limit: number | null;
 }
 
 export interface AccountAnalytics {
@@ -102,6 +106,10 @@ export interface AccountAnalytics {
     totalContributed: number;
     /** Received from other members minus sent to them. */
     netTransfers: number;
+    /** Deposits plus transfers. Never below zero. */
+    depositsOwned: number;
+    /** Interest left after any of it was transferred away. */
+    interestOwned: number;
     ownershipPercentage: number;
     allocatedInterest: number;
     totalValue: number;
@@ -113,6 +121,7 @@ export interface AccountAnalytics {
   };
   biannual: {
     limit: number | null;
+    upcoming: { limit: number | null; from: string } | null;
     current: {
       year: number;
       half: 1 | 2;
@@ -122,13 +131,13 @@ export interface AccountAnalytics {
     history: HalfYearStats[];
   };
   averageMonthlyBalance: number;
+  /** Estimate of this year's payout. Interest is paid once a year. */
   projectedInterest: {
+    year: number;
+    amount: number;
     annualRate: number;
-    halfYearTarget: number;
-    earnedThisHalf: number;
-    remaining: number;
-    variance: number;
-    variancePct: number | null;
+    /** The last payout the rate comes from, or null when the saved rate is used. */
+    basedOn: { date: string; amount: number } | null;
   };
   lastInterest: { date: string; amount: number } | null;
   effectiveYield: number | null;

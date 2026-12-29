@@ -374,7 +374,7 @@ function AccountView({
         }
       >
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <BiannualLimitCard accountId={accountId} limit={analytics.biannual.limit} />
+          <BiannualLimitCard accountId={accountId} limit={analytics.biannual.limit} upcoming={analytics.biannual.upcoming} />
           <StatCard
             tone="indigo"
             label="Deposited"
@@ -388,22 +388,24 @@ function AccountView({
             emptyLabel="No limit"
             info="Biannual limit minus what's been deposited so far. How much room you still have this half-year before hitting the cap."
           />
+        </div>
+      </CollapsibleSection>
+
+      <CollapsibleSection
+        storageKey={`account:${accountId}:section:interest`}
+        eyebrow={
+          <>
+            Interest This Year <span className="text-foreground/40">·</span> {analytics.projectedInterest.year}
+          </>
+        }
+      >
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <ProjectedInterestCard accountId={accountId} projection={analytics.projectedInterest} />
           <StatCard
             tone="slate"
             label="Avg Monthly Balance"
             value={analytics.averageMonthlyBalance}
-            info="Average of each month's average daily balance within the current half-year. The figure most banks use to compute interest payouts — high ADB means a bigger interest credit."
-          />
-        </div>
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <ProjectedInterestCard
-            accountId={accountId}
-            annualRate={analytics.projectedInterest.annualRate}
-            halfYearTarget={analytics.projectedInterest.halfYearTarget}
-            earnedThisHalf={analytics.projectedInterest.earnedThisHalf}
-            remaining={analytics.projectedInterest.remaining}
-            variance={analytics.projectedInterest.variance}
-            variancePct={analytics.projectedInterest.variancePct}
+            info="Average of each month's average daily balance so far this year. The projected interest is based on this."
           />
         </div>
       </CollapsibleSection>
