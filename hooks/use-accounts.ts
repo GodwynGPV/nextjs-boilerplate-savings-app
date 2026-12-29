@@ -30,7 +30,7 @@ export function useCreateAccount() {
 export function useUpdateAccount() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, ...data }: { id: number; name?: string; owner?: string | null; biannualLimit?: string | null; annualInterestRate?: string }) =>
+    mutationFn: ({ id, ...data }: { id: number; name?: string; owner?: string | null; biannualLimit?: string | null; annualInterestRate?: string; projectedInterest?: string | null }) =>
       sendJson("PATCH", `/api/accounts/${id}`, data),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["accounts"] });

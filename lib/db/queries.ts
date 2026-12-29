@@ -2,7 +2,7 @@ import { eq, desc } from "drizzle-orm";
 import { parseDateOnly, subtractMonths, todayInManila, toISODateString } from "@/lib/dates";
 import { formatCurrency } from "@/lib/utils";
 import { db } from "./index";
-import { accounts, transactions, type Account, type AccountAnalytics, type AccountWithAnalytics, type HalfYearStats, type InsertTransaction, type Transaction, type UpdateTransaction } from "./schema";
+import { accounts, transactions, type Account, type AccountAnalytics, type AccountWithAnalytics, type HalfYearStats, type InsertTransaction, type InterestShare, type Transaction, type UpdateTransaction } from "./schema";
 
 const OWNER_TAX_RATE = 0.30;
 const DEFAULT_ANNUAL_INTEREST_RATE = 0.17;
@@ -126,6 +126,17 @@ function lastPayoutRate(
   };
 }
 
+// The owner's 30% comes off the top, then the rest is split by balance.
+// Balances are from before the payout: adding the owner's cut first would count it twice.
+function splitInterest(amount: number, balances: number[], total: number, ownerIndex: number): InterestShare[] {
+  const ownerTax = ownerIndex >= 0 ? amount * OWNER_TAX_RATE : 0;
+  return balances.map((balance, i) => {
+    const ownerCut = i === ownerIndex ? ownerTax : 0;
+    const fromSavings = total > 0 ? (amount - ownerTax) * (balance / total) : 0;
+    return { fromSavings, ownerCut, total: fromSavings + ownerCut };
+  });
+}
+
 type ScheduledLimit = { limit: number | null; from: string };
 
 function computeBiannual(
@@ -184,6 +195,7 @@ function computeAnalytics(
   biannualLimit?: number | null,
   scheduledLimit: ScheduledLimit | null = null,
   annualInterestRate: number = DEFAULT_ANNUAL_INTEREST_RATE,
+  manualProjection: { amount: number; year: number } | null = null,
 ): AccountAnalytics {
   // Same-day transactions count in the order they were entered.
   const sorted = [...txns].sort((a, b) => a.date.getTime() - b.date.getTime() || a.id - b.id);
@@ -203,7 +215,7 @@ function computeAnalytics(
   let runningInterest = 0;
   let ownerTax = 0;
 
-  const activeOwner = owner && members.includes(owner) ? owner : null;
+  const ownerIndex = owner ? members.indexOf(owner) : -1;
 
   for (const t of sorted) {
     if (t.type === "deposit" && t.depositorName) {
@@ -212,33 +224,19 @@ function computeAnalytics(
       netTransfers[t.depositorName] = (netTransfers[t.depositorName] ?? 0) - t.amount;
       netTransfers[t.recipientName] = (netTransfers[t.recipientName] ?? 0) + t.amount;
     } else if (t.type === "interest") {
-      // Shares come from balances before this payout. Adding the owner's cut first
-      // would count it twice and hand out more than was earned.
       const balances = members.map(
         name =>
           initialBalance / members.length +
           (contributed[name] ?? 0) + (netTransfers[name] ?? 0) + (interestAllocated[name] ?? 0),
       );
-      let distributable = t.amount;
-
-      // 30% account owner tax goes to the owner first
-      if (activeOwner) {
-        const tax = t.amount * OWNER_TAX_RATE;
-        interestAllocated[activeOwner] = (interestAllocated[activeOwner] ?? 0) + tax;
-        ownerTax += tax;
-        distributable = t.amount - tax;
-      }
-
-      const snapshotTotal =
+      const totalBefore =
         initialBalance +
-        Object.values(contributed).reduce((s, v) => s + v, 0) +
+        Object.values(contributed).reduce((sum, v) => sum + v, 0) +
         runningInterest;
-
-      if (snapshotTotal > 0) {
-        members.forEach((name, i) => {
-          interestAllocated[name] = (interestAllocated[name] ?? 0) + distributable * (balances[i] / snapshotTotal);
-        });
-      }
+      splitInterest(t.amount, balances, totalBefore, ownerIndex).forEach((share, i) => {
+        interestAllocated[members[i]] += share.total;
+        ownerTax += share.ownerCut;
+      });
       runningInterest += t.amount;
     }
   }
@@ -314,12 +312,25 @@ function computeAnalytics(
 
   // Projected interest: this year's average balance at the rate the last payout gave.
   const lastRate = lastPayoutRate(initialBalance, moneyIn);
-  const projectedRate = lastRate?.annualRate ?? annualInterestRate;
+  const automaticRate = lastRate?.annualRate ?? annualInterestRate;
+  // A payout in January to June is for the year before, so only a later one settles this year.
+  const isPaid = interests.some(t => t.date.getFullYear() === now.getFullYear() && halfOf(t.date) === 2);
+  const isManual = manualProjection?.year === now.getFullYear();
+  const projectedAmount = isManual ? manualProjection!.amount : averageMonthlyBalance * automaticRate;
+  const projectedSplit = splitInterest(
+    projectedAmount,
+    members.map(name => initialBalance / members.length + valueOf(name)),
+    totalBalance,
+    ownerIndex,
+  );
   const projectedInterest = {
     year: now.getFullYear(),
-    amount: averageMonthlyBalance * projectedRate,
-    annualRate: projectedRate,
+    amount: projectedAmount,
+    annualRate: isManual ? (averageMonthlyBalance > 0 ? projectedAmount / averageMonthlyBalance : 0) : automaticRate,
     basedOn: lastRate && { date: lastRate.date, amount: lastRate.amount },
+    isManual,
+    isPaid,
+    split: members.map((name, i) => ({ name, ...projectedSplit[i] })),
   };
 
   return {
@@ -351,6 +362,7 @@ export function rowsToAnalytics(
   biannualLimit?: string | null,
   annualInterestRate?: string | null,
   scheduledLimit?: { limit: string | null; from: string | null },
+  manualProjection?: { amount: string | null; year: number | null },
 ): AccountAnalytics {
   const txns = rows.map(r => ({
     id: r.id,
@@ -365,14 +377,18 @@ export function rowsToAnalytics(
   const scheduled = scheduledLimit?.from
     ? { limit: scheduledLimit.limit == null ? null : parseFloat(scheduledLimit.limit), from: scheduledLimit.from }
     : null;
+  const manual = manualProjection?.amount != null && manualProjection.year != null
+    ? { amount: parseFloat(manualProjection.amount), year: manualProjection.year }
+    : null;
   const rate = annualInterestRate == null ? DEFAULT_ANNUAL_INTEREST_RATE : parseFloat(annualInterestRate);
-  return computeAnalytics(parseFloat(initialBalance), members, txns, owner, limit, scheduled, rate);
+  return computeAnalytics(parseFloat(initialBalance), members, txns, owner, limit, scheduled, rate, manual);
 }
 
 function accountAnalytics(acc: Account & { transactions: Transaction[] }): AccountAnalytics {
   return rowsToAnalytics(
     acc.initialBalance, acc.members, acc.transactions, acc.owner, acc.biannualLimit, acc.annualInterestRate,
     { limit: acc.nextBiannualLimit, from: acc.nextBiannualLimitFrom },
+    { amount: acc.projectedInterest, year: acc.projectedInterestYear },
   );
 }
 
@@ -445,8 +461,11 @@ export async function createAccount(data: { name: string; initialBalance?: strin
   return acc;
 }
 
-export async function updateAccount(id: number, data: { name?: string; owner?: string | null; biannualLimit?: string | null; annualInterestRate?: string }) {
+export async function updateAccount(id: number, data: { name?: string; owner?: string | null; biannualLimit?: string | null; annualInterestRate?: string; projectedInterest?: string | null }) {
   const { biannualLimit, ...rest } = data;
+  const projectionYear = data.projectedInterest === undefined
+    ? {}
+    : { projectedInterestYear: data.projectedInterest === null ? null : todayInManila().getFullYear() };
   let limitChange = {};
   if (biannualLimit !== undefined) {
     const existing = await db.query.accounts.findFirst({ where: eq(accounts.id, id) });
@@ -454,7 +473,7 @@ export async function updateAccount(id: number, data: { name?: string; owner?: s
     const started = existing?.nextBiannualLimitFrom && existing.nextBiannualLimitFrom <= toISODateString(todayInManila());
     limitChange = started ? { nextBiannualLimit: biannualLimit } : { biannualLimit };
   }
-  const [acc] = await db.update(accounts).set({ ...rest, ...limitChange }).where(eq(accounts.id, id)).returning();
+  const [acc] = await db.update(accounts).set({ ...rest, ...projectionYear, ...limitChange }).where(eq(accounts.id, id)).returning();
   return acc;
 }
 

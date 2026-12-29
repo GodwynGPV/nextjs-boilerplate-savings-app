@@ -21,6 +21,9 @@ export const accounts = pgTable("accounts", {
   // A limit that replaces biannualLimit from a given half-year on. Earlier half-years keep the old one.
   nextBiannualLimit: numeric("next_biannual_limit", { precision: 12, scale: 2 }),
   nextBiannualLimitFrom: date("next_biannual_limit_from"),
+  // A hand-entered interest estimate, used only for the year it was entered for.
+  projectedInterest: numeric("projected_interest", { precision: 12, scale: 2 }),
+  projectedInterestYear: integer("projected_interest_year"),
   annualInterestRate: numeric("annual_interest_rate", { precision: 6, scale: 4 }).notNull().default("0.1700"),
   createdAt: timestamp("created_at").defaultNow(),
 });
@@ -49,7 +52,7 @@ export const transactionsRelations = relations(transactions, ({ one }) => ({
 }));
 
 export const insertAccountSchema = createInsertSchema(accounts)
-  .omit({ id: true, createdAt: true, nextBiannualLimit: true, nextBiannualLimitFrom: true })
+  .omit({ id: true, createdAt: true, nextBiannualLimit: true, nextBiannualLimitFrom: true, projectedInterest: true, projectedInterestYear: true })
   .extend({
     initialBalance: z.union([z.string(), z.number()]).transform(String).optional().default("0"),
     members: z.array(z.string().min(1)).optional().default(["Wil", "Wyn", "Bam"]),
@@ -81,6 +84,8 @@ export const updateAccountSchema = z.object({
   owner: z.string().nullable().optional(),
   biannualLimit: z.union([z.string(), z.number()]).transform(v => v === "" ? null : String(v)).nullable().optional(),
   annualInterestRate: z.union([z.string(), z.number()]).transform(v => String(v)).optional(),
+  // null goes back to the automatic estimate
+  projectedInterest: amountSchema.refine(v => Number(v) < 1e10, "Amount is too large").nullable().optional(),
 }).refine(hasChanges, "Nothing to update");
 
 export type Account = typeof accounts.$inferSelect;
@@ -94,6 +99,12 @@ export interface HalfYearStats {
   half: 1 | 2;
   deposited: number;
   limit: number | null;
+}
+
+export interface InterestShare {
+  fromSavings: number;
+  ownerCut: number;
+  total: number;
 }
 
 export interface AccountAnalytics {
@@ -138,6 +149,12 @@ export interface AccountAnalytics {
     annualRate: number;
     /** The last payout the rate comes from, or null when the saved rate is used. */
     basedOn: { date: string; amount: number } | null;
+    /** True when the amount was typed in by hand. */
+    isManual: boolean;
+    /** True once this year's payout is recorded, so it isn't counted twice. */
+    isPaid: boolean;
+    /** Who would get what if this were paid today. */
+    split: ({ name: string } & InterestShare)[];
   };
   lastInterest: { date: string; amount: number } | null;
   effectiveYield: number | null;
