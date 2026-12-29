@@ -112,18 +112,10 @@ export function AccountCard({ account }: { account: AccountWithAnalytics }) {
             );
           })()}
 
-          {analytics.projectedInterest.variancePct !== null && Math.abs(analytics.projectedInterest.variancePct) >= 5 && (
-            <div className="mt-3">
-              {analytics.projectedInterest.variance >= 0 ? (
-                <span className="inline-flex items-center gap-1 rounded-full bg-[var(--tone-emerald)]/10 px-2 py-0.5 text-[10.5px] font-medium text-[var(--tone-emerald)]">
-                  +{analytics.projectedInterest.variancePct.toFixed(0)}% vs target this half
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1 rounded-full bg-destructive/10 px-2 py-0.5 text-[10.5px] font-medium text-destructive">
-                  {analytics.projectedInterest.variancePct.toFixed(0)}% vs target this half
-                </span>
-              )}
-            </div>
+          {analytics.projectedInterest.amount > 0 && (
+            <p className="mt-3 text-[10.5px] font-medium text-muted-foreground tabular-nums">
+              Est. interest for {analytics.projectedInterest.year}: {formatCurrency(analytics.projectedInterest.amount)}
+            </p>
           )}
 
           <div className="flex flex-wrap gap-1.5 mt-4">

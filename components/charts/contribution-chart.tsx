@@ -7,11 +7,11 @@ import type { AccountAnalytics } from "@/lib/db/schema";
 
 export function ContributionChart({ analytics }: { analytics: AccountAnalytics }) {
   const data = analytics.contributors
-    .filter(c => c.totalContributed > 0 || c.allocatedInterest > 0)
+    .filter(c => c.totalValue > 0)
     .map(c => ({
       name: c.name,
-      Contributions: c.totalContributed,
-      Interest: c.allocatedInterest,
+      Contributions: c.depositsOwned,
+      Interest: c.interestOwned,
     }));
 
   if (!data.length) return null;

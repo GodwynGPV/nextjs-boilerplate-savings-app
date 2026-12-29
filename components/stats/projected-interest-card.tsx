@@ -1,32 +1,21 @@
 "use client";
 
 import { useState } from "react";
-import { Pencil, Check, X, Info, TrendingUp, TrendingDown, Minus } from "lucide-react";
+import { Pencil, Check, X, Info } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useUpdateAccount } from "@/hooks/use-accounts";
-import { formatCurrency } from "@/lib/utils";
+import { formatCurrency, formatDate } from "@/lib/utils";
+import type { AccountAnalytics } from "@/lib/db/schema";
 
 interface Props {
   accountId: number;
-  annualRate: number;
-  halfYearTarget: number;
-  earnedThisHalf: number;
-  remaining: number;
-  variance: number;
-  variancePct: number | null;
+  projection: AccountAnalytics["projectedInterest"];
 }
 
-export function ProjectedInterestCard({
-  accountId,
-  annualRate,
-  halfYearTarget,
-  earnedThisHalf,
-  remaining,
-  variance,
-  variancePct,
-}: Props) {
+export function ProjectedInterestCard({ accountId, projection }: Props) {
+  const { year, amount, annualRate, basedOn } = projection;
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState("");
   const { mutate, isPending } = useUpdateAccount();
@@ -58,14 +47,6 @@ export function ProjectedInterestCard({
     if (e.key === "Escape") cancel();
   }
 
-  const ahead = variance >= 0;
-  const VarianceIcon = variance === 0 ? Minus : ahead ? TrendingUp : TrendingDown;
-  const varianceColor = variance === 0
-    ? "text-muted-foreground"
-    : ahead
-      ? "text-[var(--tone-emerald)]"
-      : "text-destructive";
-
   return (
     <div className="relative rounded-xl border border-border/60 bg-[var(--tint-amber)] px-5 py-5 overflow-hidden col-span-2">
       <div className="flex items-center justify-between gap-2">
@@ -96,7 +77,7 @@ export function ProjectedInterestCard({
                 <X className="h-3 w-3" />
               </Button>
             </div>
-          ) : (
+          ) : basedOn ? null : (
             <button
               type="button"
               onClick={start}
@@ -117,39 +98,20 @@ export function ProjectedInterestCard({
               </button>
             </TooltipTrigger>
             <TooltipContent>
-              Expected interest this half-year if the bank pays the assumed annual rate on the current Avg Monthly Balance. Click the rate to edit it per account. The variance below shows how the actual payout is tracking against that expectation.
+              An estimate, not actual interest. It takes the yearly rate your last payout gave and applies it to this year&apos;s average balance. Until there is a payout to go by, it uses the rate shown here, which you can edit.
             </TooltipContent>
           </Tooltip>
         </div>
       </div>
 
-      <div className="flex items-baseline gap-3 mt-2 flex-wrap">
-        <p className="font-display text-[1.95rem] leading-tight font-medium tabular-nums">
-          {formatCurrency(earnedThisHalf)}
-        </p>
-        <p className="text-sm text-muted-foreground tabular-nums">
-          of {formatCurrency(halfYearTarget)} expected
-        </p>
-      </div>
-
-      <div className={`flex items-center gap-1.5 mt-1.5 ${varianceColor}`}>
-        <VarianceIcon className="h-3.5 w-3.5" />
-        <span className="text-xs font-medium tabular-nums">
-          {ahead && variance > 0 ? "+" : ""}{formatCurrency(variance)}
-          {variancePct !== null && (
-            <span className="ml-1 opacity-80">
-              ({ahead && variancePct >= 0 ? "+" : ""}{variancePct.toFixed(1)}%)
-            </span>
-          )}
-          <span className="ml-1.5 text-foreground/55 font-normal">
-            {variance === 0
-              ? "on target"
-              : ahead
-                ? "ahead of target"
-                : `· ${formatCurrency(remaining)} to go`}
-          </span>
-        </span>
-      </div>
+      <p className="font-display text-[1.95rem] leading-tight font-medium tabular-nums mt-2">
+        {formatCurrency(amount)}
+      </p>
+      <p className="text-xs text-muted-foreground mt-1.5 tabular-nums">
+        {basedOn
+          ? `Estimate for ${year} at ${ratePct.toFixed(1)}% a year, based on the last payout (${formatCurrency(basedOn.amount)} on ${formatDate(basedOn.date)})`
+          : `Estimate for ${year} at the saved rate. No past payout to go by yet.`}
+      </p>
     </div>
   );
 }

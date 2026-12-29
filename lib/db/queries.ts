@@ -2,13 +2,16 @@ import { eq, desc } from "drizzle-orm";
 import { parseDateOnly, subtractMonths, todayInManila, toISODateString } from "@/lib/dates";
 import { formatCurrency } from "@/lib/utils";
 import { db } from "./index";
-import { accounts, transactions, type AccountAnalytics, type AccountWithAnalytics, type HalfYearStats, type InsertTransaction, type Transaction, type UpdateTransaction } from "./schema";
+import { accounts, transactions, type Account, type AccountAnalytics, type AccountWithAnalytics, type HalfYearStats, type InsertTransaction, type Transaction, type UpdateTransaction } from "./schema";
 
 const OWNER_TAX_RATE = 0.30;
 const DEFAULT_ANNUAL_INTEREST_RATE = 0.17;
 
 const MS_PER_DAY = 86_400_000;
-const HALF_YEAR_MONTHS = 6;
+// Payouts this close together are one payout entered in parts.
+const SAME_PAYOUT_DAYS = 30;
+// A shorter stretch says too little about a yearly rate.
+const MIN_RATE_DAYS = 90;
 
 function roundToCents(amount: number): number {
   return Math.round(amount * 100) / 100;
@@ -24,11 +27,6 @@ function startOfDay(date: Date): Date {
 
 function halfStart(year: number, half: 1 | 2): Date {
   return new Date(year, half === 1 ? 0 : 6, 1);
-}
-
-function halfEnd(year: number, half: 1 | 2): Date {
-  // last day of June (half 1) or December (half 2)
-  return new Date(year, half === 1 ? 6 : 12, 0);
 }
 
 // O(n_txns) average daily balance: walk the piecewise-constant balance curve
@@ -77,15 +75,13 @@ function computeAverageMonthlyBalance(
   initialBalance: number,
   txns: { amount: number; date: Date }[],
   year: number,
-  half: 1 | 2,
 ): number {
-  const periodStart = halfStart(year, half);
   const today = todayInManila();
   const monthsToCover: { start: Date; end: Date }[] = [];
-  for (let i = 0; i < HALF_YEAR_MONTHS; i++) {
-    const mStart = new Date(periodStart.getFullYear(), periodStart.getMonth() + i, 1);
+  for (let i = 0; i < 12; i++) {
+    const mStart = new Date(year, i, 1);
     if (mStart.getTime() > today.getTime()) break;
-    const mEnd = new Date(periodStart.getFullYear(), periodStart.getMonth() + i + 1, 0);
+    const mEnd = new Date(year, i + 1, 0);
     const effectiveEnd = mEnd.getTime() > today.getTime() ? today : mEnd;
     monthsToCover.push({ start: mStart, end: effectiveEnd });
   }
@@ -96,10 +92,49 @@ function computeAverageMonthlyBalance(
   return monthlyAvgs.reduce((s, v) => s + v, 0) / monthlyAvgs.length;
 }
 
+// The yearly rate the last payout gave: interest over the average balance since the payout before it.
+function lastPayoutRate(
+  initialBalance: number,
+  moneyIn: { type: string; amount: number; date: Date }[],
+): { annualRate: number; date: string; amount: number } | null {
+  const payouts: { start: Date; date: Date; amount: number }[] = [];
+  for (const t of moneyIn) {
+    if (t.type !== "interest") continue;
+    const last = payouts.at(-1);
+    if (last && t.date.getTime() - last.date.getTime() <= SAME_PAYOUT_DAYS * MS_PER_DAY) {
+      last.date = t.date;
+      last.amount += t.amount;
+    } else {
+      payouts.push({ start: t.date, date: t.date, amount: t.amount });
+    }
+  }
+  const last = payouts.at(-1);
+  if (!last) return null;
+
+  const previous = payouts.at(-2);
+  // Without an earlier payout, count from the first deposit, unless an opening balance was there before it.
+  if (!previous && initialBalance > 0) return null;
+  const from = previous?.date ?? moneyIn[0].date;
+  const to = new Date(last.start.getFullYear(), last.start.getMonth(), last.start.getDate() - 1);
+  const days = Math.round((to.getTime() - from.getTime()) / MS_PER_DAY) + 1;
+  const averageBalance = adbOverPeriod(initialBalance, moneyIn, from, to);
+  if (days < MIN_RATE_DAYS || averageBalance <= 0) return null;
+  return {
+    annualRate: (last.amount / averageBalance) * (365 / days),
+    date: toISODateString(last.date),
+    amount: roundToCents(last.amount),
+  };
+}
+
+type ScheduledLimit = { limit: number | null; from: string };
+
 function computeBiannual(
   deposits: { amount: number; date: Date }[],
-  limit: number | null,
+  baseLimit: number | null,
+  scheduled: ScheduledLimit | null,
 ): AccountAnalytics["biannual"] {
+  const limitFor = (year: number, half: 1 | 2) =>
+    scheduled && toISODateString(halfStart(year, half)) >= scheduled.from ? scheduled.limit : baseLimit;
   const buckets = new Map<string, HalfYearStats>();
   for (const d of deposits) {
     const year = d.date.getFullYear();
@@ -107,7 +142,7 @@ function computeBiannual(
     const key = `${year}-${half}`;
     const existing = buckets.get(key);
     if (existing) existing.deposited += d.amount;
-    else buckets.set(key, { year, half, deposited: d.amount });
+    else buckets.set(key, { year, half, deposited: d.amount, limit: limitFor(year, half) });
   }
 
   const now = todayInManila();
@@ -115,7 +150,7 @@ function computeBiannual(
   const currentHalf = halfOf(now);
   const currentKey = `${currentYear}-${currentHalf}`;
   if (!buckets.has(currentKey)) {
-    buckets.set(currentKey, { year: currentYear, half: currentHalf, deposited: 0 });
+    buckets.set(currentKey, { year: currentYear, half: currentHalf, deposited: 0, limit: limitFor(currentYear, currentHalf) });
   }
 
   for (const bucket of buckets.values()) bucket.deposited = roundToCents(bucket.deposited);
@@ -126,9 +161,11 @@ function computeBiannual(
   });
 
   const current = buckets.get(currentKey)!;
+  const { limit } = current;
 
   return {
     limit,
+    upcoming: scheduled && toISODateString(halfStart(currentYear, currentHalf)) < scheduled.from ? scheduled : null,
     current: {
       year: current.year,
       half: current.half,
@@ -145,6 +182,7 @@ function computeAnalytics(
   txns: { id: number; type: string; depositorName: string | null; recipientName: string | null; amount: number; date: Date }[],
   owner?: string | null,
   biannualLimit?: number | null,
+  scheduledLimit: ScheduledLimit | null = null,
   annualInterestRate: number = DEFAULT_ANNUAL_INTEREST_RATE,
 ): AccountAnalytics {
   // Same-day transactions count in the order they were entered.
@@ -205,21 +243,24 @@ function computeAnalytics(
     }
   }
 
-  // Someone who also gave away interest can go below zero here, so stop at 0%.
-  const ownedDeposits = (name: string) =>
-    Math.max(0, roundToCents((contributed[name] ?? 0) + (netTransfers[name] ?? 0)));
-  const totalOwned = Object.keys(contributed).reduce((s, name) => s + ownedDeposits(name), 0);
+  const valueOf = (name: string) =>
+    (contributed[name] ?? 0) + (netTransfers[name] ?? 0) + (interestAllocated[name] ?? 0);
+  const totalValueOwned = members.reduce((s, name) => s + valueOf(name), 0);
 
   const contributors = members.map(name => {
     const totalContributed = contributed[name] ?? 0;
     const allocatedInterest = interestAllocated[name] ?? 0;
+    const totalValue = valueOf(name);
+    const depositsOwned = Math.max(0, roundToCents(totalContributed + (netTransfers[name] ?? 0)));
     return {
       name,
       totalContributed,
       netTransfers: netTransfers[name] ?? 0,
-      ownershipPercentage: totalOwned > 0 ? (ownedDeposits(name) / totalOwned) * 100 : 0,
+      depositsOwned,
+      interestOwned: totalValue - depositsOwned,
+      ownershipPercentage: totalValueOwned > 0 ? (Math.max(0, totalValue) / totalValueOwned) * 100 : 0,
       allocatedInterest,
-      totalValue: totalContributed + (netTransfers[name] ?? 0) + allocatedInterest,
+      totalValue,
     };
   });
 
@@ -235,13 +276,12 @@ function computeAnalytics(
   const balMonth = balanceAtDate(oneMonthAgo);
   const balYear = balanceAtDate(oneYearAgo);
 
-  const biannual = computeBiannual(deposits, biannualLimit ?? null);
+  const biannual = computeBiannual(deposits, biannualLimit ?? null, scheduledLimit);
   const sortedAmountDate = moneyIn.map(t => ({ amount: t.amount, date: t.date }));
   const averageMonthlyBalance = computeAverageMonthlyBalance(
     initialBalance,
     sortedAmountDate,
-    biannual.current.year,
-    biannual.current.half,
+    now.getFullYear(),
   );
 
   // Half-over-Half: balance at end of previous half vs current balance
@@ -272,21 +312,14 @@ function computeAnalytics(
     }
   }
 
-  // Projected interest for the current half-year at the annual rate.
-  // halfYearTarget = avgMonthlyBalance * (rate / 2)
-  const halfYearTarget = averageMonthlyBalance * (annualInterestRate / 2);
-  const currHalfEndDate = halfEnd(biannual.current.year, biannual.current.half);
-  const earnedThisHalf = interests
-    .filter(t => t.date >= currHalfStart && t.date <= currHalfEndDate)
-    .reduce((s, t) => s + t.amount, 0);
-  const variance = earnedThisHalf - halfYearTarget;
+  // Projected interest: this year's average balance at the rate the last payout gave.
+  const lastRate = lastPayoutRate(initialBalance, moneyIn);
+  const projectedRate = lastRate?.annualRate ?? annualInterestRate;
   const projectedInterest = {
-    annualRate: annualInterestRate,
-    halfYearTarget,
-    earnedThisHalf,
-    remaining: Math.max(0, halfYearTarget - earnedThisHalf),
-    variance,
-    variancePct: halfYearTarget > 0 ? (variance / halfYearTarget) * 100 : null,
+    year: now.getFullYear(),
+    amount: averageMonthlyBalance * projectedRate,
+    annualRate: projectedRate,
+    basedOn: lastRate && { date: lastRate.date, amount: lastRate.amount },
   };
 
   return {
@@ -317,6 +350,7 @@ export function rowsToAnalytics(
   owner?: string | null,
   biannualLimit?: string | null,
   annualInterestRate?: string | null,
+  scheduledLimit?: { limit: string | null; from: string | null },
 ): AccountAnalytics {
   const txns = rows.map(r => ({
     id: r.id,
@@ -327,8 +361,19 @@ export function rowsToAnalytics(
     date: parseDateOnly(r.date),
   }));
   const limit = biannualLimit == null ? null : parseFloat(biannualLimit);
+  // A null limit here means "no limit from this date", not "keep the old one".
+  const scheduled = scheduledLimit?.from
+    ? { limit: scheduledLimit.limit == null ? null : parseFloat(scheduledLimit.limit), from: scheduledLimit.from }
+    : null;
   const rate = annualInterestRate == null ? DEFAULT_ANNUAL_INTEREST_RATE : parseFloat(annualInterestRate);
-  return computeAnalytics(parseFloat(initialBalance), members, txns, owner, limit, rate);
+  return computeAnalytics(parseFloat(initialBalance), members, txns, owner, limit, scheduled, rate);
+}
+
+function accountAnalytics(acc: Account & { transactions: Transaction[] }): AccountAnalytics {
+  return rowsToAnalytics(
+    acc.initialBalance, acc.members, acc.transactions, acc.owner, acc.biannualLimit, acc.annualInterestRate,
+    { limit: acc.nextBiannualLimit, from: acc.nextBiannualLimitFrom },
+  );
 }
 
 /** What a member can give away: the lower of their share on that date and their share now. */
@@ -372,7 +417,7 @@ export async function getAllAccounts(): Promise<AccountWithAnalytics[]> {
 
   return rows.map(acc => ({
     ...acc,
-    analytics: rowsToAnalytics(acc.initialBalance, acc.members, acc.transactions, acc.owner, acc.biannualLimit, acc.annualInterestRate),
+    analytics: accountAnalytics(acc),
   }));
 }
 
@@ -382,7 +427,7 @@ export async function getAccount(id: number): Promise<AccountWithAnalytics | nul
     with: { transactions: { orderBy: [desc(transactions.date), desc(transactions.createdAt)] } },
   });
   if (!acc) return null;
-  return { ...acc, analytics: rowsToAnalytics(acc.initialBalance, acc.members, acc.transactions, acc.owner, acc.biannualLimit, acc.annualInterestRate) };
+  return { ...acc, analytics: accountAnalytics(acc) };
 }
 
 export async function createAccount(data: { name: string; initialBalance?: string; members?: string[]; owner?: string | null; biannualLimit?: string | null; annualInterestRate?: string }) {
@@ -401,7 +446,15 @@ export async function createAccount(data: { name: string; initialBalance?: strin
 }
 
 export async function updateAccount(id: number, data: { name?: string; owner?: string | null; biannualLimit?: string | null; annualInterestRate?: string }) {
-  const [acc] = await db.update(accounts).set(data).where(eq(accounts.id, id)).returning();
+  const { biannualLimit, ...rest } = data;
+  let limitChange = {};
+  if (biannualLimit !== undefined) {
+    const existing = await db.query.accounts.findFirst({ where: eq(accounts.id, id) });
+    // Once a scheduled limit has started, edits change that one, so older half-years keep theirs.
+    const started = existing?.nextBiannualLimitFrom && existing.nextBiannualLimitFrom <= toISODateString(todayInManila());
+    limitChange = started ? { nextBiannualLimit: biannualLimit } : { biannualLimit };
+  }
+  const [acc] = await db.update(accounts).set({ ...rest, ...limitChange }).where(eq(accounts.id, id)).returning();
   return acc;
 }
 

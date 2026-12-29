@@ -105,3 +105,76 @@ describe("transfers between members", () => {
     expect(availableToTransfer("0", ["A", "B"], moved, null, "B", "2026-01-15")).toBeCloseTo(60);
   });
 });
+
+describe("projected interest", () => {
+  const project = (rows: Row[], initial = "0") => rowsToAnalytics(initial, ["A", "B"], rows).projectedInterest;
+
+  it("applies the last payout's yearly rate to this year's average balance", () => {
+    // 1000 for the half-year to Dec 31 on a 20,000 balance is about 10% a year.
+    const rows = [deposit("A", "20000", "2025-07-01", 1), interest("1000", "2025-12-31", 2)];
+    const p = project(rows);
+    expect(p.annualRate).toBeCloseTo((1000 / 20000) * (365 / 183), 6);
+    expect(p.amount).toBeCloseTo(21000 * p.annualRate, 2);
+    expect(p).toMatchObject({ year: 2026, basedOn: { date: "2025-12-31", amount: 1000 } });
+  });
+
+  it("measures from the payout before it", () => {
+    const rows = [
+      deposit("A", "10000", "2024-01-01", 1), interest("500", "2024-12-31", 2), interest("2100", "2025-12-31", 3),
+    ];
+    expect(project(rows).annualRate).toBeCloseTo(0.2, 6);
+  });
+
+  it("treats payouts entered a few days apart as one", () => {
+    const rows = [
+      deposit("A", "10000", "2025-01-01", 1), interest("600", "2025-12-28", 2), interest("400", "2025-12-31", 3),
+    ];
+    expect(project(rows)).toMatchObject({ basedOn: { date: "2025-12-31", amount: 1000 } });
+    expect(project(rows).annualRate).toBeCloseTo(0.1, 2);
+  });
+
+  it("falls back to the saved rate when there is no usable payout", () => {
+    expect(project([deposit("A", "1000", "2025-01-01")])).toMatchObject({ annualRate: 0.17, basedOn: null });
+    // The start of an opening balance is unknown, so one payout can't give a rate.
+    expect(project([deposit("A", "1", "2025-08-01", 1), interest("50", "2025-12-31", 2)], "1000").basedOn).toBeNull();
+  });
+});
+
+describe("scheduled half-year limit", () => {
+  const rows = [deposit("A", "30000", "2026-12-01", 1), deposit("A", "10000", "2027-01-05", 2)];
+  const biannual = () =>
+    rowsToAnalytics("0", ["A"], rows, null, "50000", null, { limit: "25000", from: "2027-01-01" }).biannual;
+
+  it("keeps the old limit until it starts, and announces the new one", () => {
+    vi.setSystemTime(new Date("2026-12-29T04:00:00Z"));
+    expect(biannual()).toMatchObject({ limit: 50000, upcoming: { limit: 25000, from: "2027-01-01" } });
+  });
+
+  it("applies from its start without changing earlier half-years", () => {
+    vi.setSystemTime(new Date("2026-12-31T17:00:00Z")); // Jan 1 in Manila
+    const b = biannual();
+    expect(b).toMatchObject({ limit: 25000, upcoming: null, current: { remaining: 15000 } });
+    expect(b.history.map(h => [h.year, h.half, h.limit])).toEqual([[2027, 1, 25000], [2026, 2, 50000]]);
+  });
+
+  it("can be cleared without bringing the old limit back", () => {
+    vi.setSystemTime(new Date("2027-02-01T04:00:00Z"));
+    const b = rowsToAnalytics("0", ["A"], rows, null, "50000", null, { limit: null, from: "2027-01-01" }).biannual;
+    expect(b.limit).toBeNull();
+    expect(b.history.map(h => h.limit)).toEqual([null, 50000]);
+  });
+});
+
+it("shows each person's deposits after transfers, so chart and ownership line up", () => {
+  const rows = [
+    deposit("A", "300", "2026-01-01", 1), deposit("B", "100", "2026-01-01", 2),
+    interest("40", "2026-02-01", 3), transfer("B", "A", "100", "2026-03-01", 4),
+  ];
+  const [a, b] = rowsToAnalytics("0", ["A", "B"], rows).contributors;
+  expect(a).toMatchObject({ depositsOwned: 400, interestOwned: 30, totalValue: 430 });
+  expect(b).toMatchObject({ depositsOwned: 0, interestOwned: 10, totalValue: 10 });
+  expect(b.ownershipPercentage).toBeCloseTo((10 / 440) * 100);
+  // Giving away interest too comes out of the interest bar, never below zero.
+  const [, drained] = rowsToAnalytics("0", ["A", "B"], [...rows, transfer("B", "A", "4", "2026-03-02", 5)]).contributors;
+  expect(drained).toMatchObject({ depositsOwned: 0, interestOwned: 6, totalValue: 6 });
+});
