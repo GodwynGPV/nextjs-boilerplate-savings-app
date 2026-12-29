@@ -1,7 +1,8 @@
 import { eq, desc } from "drizzle-orm";
 import { parseDateOnly, subtractMonths, todayInManila, toISODateString } from "@/lib/dates";
+import { formatCurrency } from "@/lib/utils";
 import { db } from "./index";
-import { accounts, transactions, type AccountAnalytics, type AccountWithAnalytics, type HalfYearStats } from "./schema";
+import { accounts, transactions, type AccountAnalytics, type AccountWithAnalytics, type HalfYearStats, type InsertTransaction, type Transaction, type UpdateTransaction } from "./schema";
 
 const OWNER_TAX_RATE = 0.30;
 const DEFAULT_ANNUAL_INTEREST_RATE = 0.17;
@@ -141,7 +142,7 @@ function computeBiannual(
 function computeAnalytics(
   initialBalance: number,
   members: string[],
-  txns: { id: number; type: string; depositorName: string | null; amount: number; date: Date }[],
+  txns: { id: number; type: string; depositorName: string | null; recipientName: string | null; amount: number; date: Date }[],
   owner?: string | null,
   biannualLimit?: number | null,
   annualInterestRate: number = DEFAULT_ANNUAL_INTEREST_RATE,
@@ -151,6 +152,8 @@ function computeAnalytics(
 
   const deposits = sorted.filter(t => t.type === "deposit");
   const interests = sorted.filter(t => t.type === "interest");
+  // Transfers only change who owns what, never the account balance.
+  const moneyIn = sorted.filter(t => t.type !== "transfer");
 
   const totalContributions = deposits.reduce((s, t) => s + t.amount, 0);
   const totalInterest = interests.reduce((s, t) => s + t.amount, 0);
@@ -158,6 +161,7 @@ function computeAnalytics(
 
   const interestAllocated: Record<string, number> = Object.fromEntries(members.map(m => [m, 0]));
   const contributed: Record<string, number> = Object.fromEntries(members.map(m => [m, 0]));
+  const netTransfers: Record<string, number> = Object.fromEntries(members.map(m => [m, 0]));
   let runningInterest = 0;
   let ownerTax = 0;
 
@@ -166,11 +170,16 @@ function computeAnalytics(
   for (const t of sorted) {
     if (t.type === "deposit" && t.depositorName) {
       contributed[t.depositorName] = (contributed[t.depositorName] ?? 0) + t.amount;
+    } else if (t.type === "transfer" && t.depositorName && t.recipientName) {
+      netTransfers[t.depositorName] = (netTransfers[t.depositorName] ?? 0) - t.amount;
+      netTransfers[t.recipientName] = (netTransfers[t.recipientName] ?? 0) + t.amount;
     } else if (t.type === "interest") {
       // Shares come from balances before this payout. Adding the owner's cut first
       // would count it twice and hand out more than was earned.
       const balances = members.map(
-        name => initialBalance / members.length + (contributed[name] ?? 0) + (interestAllocated[name] ?? 0),
+        name =>
+          initialBalance / members.length +
+          (contributed[name] ?? 0) + (netTransfers[name] ?? 0) + (interestAllocated[name] ?? 0),
       );
       let distributable = t.amount;
 
@@ -196,7 +205,10 @@ function computeAnalytics(
     }
   }
 
-  const totalContrib = Object.values(contributed).reduce((s, v) => s + v, 0);
+  // Someone who also gave away interest can go below zero here, so stop at 0%.
+  const ownedDeposits = (name: string) =>
+    Math.max(0, roundToCents((contributed[name] ?? 0) + (netTransfers[name] ?? 0)));
+  const totalOwned = Object.keys(contributed).reduce((s, name) => s + ownedDeposits(name), 0);
 
   const contributors = members.map(name => {
     const totalContributed = contributed[name] ?? 0;
@@ -204,9 +216,10 @@ function computeAnalytics(
     return {
       name,
       totalContributed,
-      ownershipPercentage: totalContrib > 0 ? (totalContributed / totalContrib) * 100 : 0,
+      netTransfers: netTransfers[name] ?? 0,
+      ownershipPercentage: totalOwned > 0 ? (ownedDeposits(name) / totalOwned) * 100 : 0,
       allocatedInterest,
-      totalValue: totalContributed + allocatedInterest,
+      totalValue: totalContributed + (netTransfers[name] ?? 0) + allocatedInterest,
     };
   });
 
@@ -215,7 +228,7 @@ function computeAnalytics(
   const oneYearAgo = subtractMonths(now, 12);
 
   function balanceAtDate(date: Date): number {
-    const before = sorted.filter(t => t.date <= date);
+    const before = moneyIn.filter(t => t.date <= date);
     return initialBalance + before.reduce((s, t) => s + t.amount, 0);
   }
 
@@ -223,7 +236,7 @@ function computeAnalytics(
   const balYear = balanceAtDate(oneYearAgo);
 
   const biannual = computeBiannual(deposits, biannualLimit ?? null);
-  const sortedAmountDate = sorted.map(t => ({ amount: t.amount, date: t.date }));
+  const sortedAmountDate = moneyIn.map(t => ({ amount: t.amount, date: t.date }));
   const averageMonthlyBalance = computeAverageMonthlyBalance(
     initialBalance,
     sortedAmountDate,
@@ -237,7 +250,7 @@ function computeAnalytics(
   const balPrevHalf = balanceAtDate(prevHalfEnd);
   const halfOverHalf = balPrevHalf > 0
     ? ((totalBalance - balPrevHalf) / balPrevHalf) * 100
-    : sorted.length > 0 && sorted[0].date.getTime() < currHalfStart.getTime() ? 0 : null;
+    : moneyIn.length > 0 && moneyIn[0].date.getTime() < currHalfStart.getTime() ? 0 : null;
 
   // Last interest
   const lastInterestTxn = interests.length > 0 ? interests[interests.length - 1] : null;
@@ -247,8 +260,8 @@ function computeAnalytics(
 
   // Effective yield = annualized return based on all-time ADB
   let effectiveYield: number | null = null;
-  if (sorted.length > 0 && totalInterest > 0) {
-    const firstDate = startOfDay(sorted[0].date);
+  if (moneyIn.length > 0 && totalInterest > 0) {
+    const firstDate = startOfDay(moneyIn[0].date);
     const today = todayInManila();
     const days = Math.floor((today.getTime() - firstDate.getTime()) / MS_PER_DAY) + 1;
     if (days >= 30) {
@@ -295,10 +308,12 @@ function computeAnalytics(
   };
 }
 
+type TransactionRow = Pick<Transaction, "id" | "type" | "depositorName" | "recipientName" | "amount" | "date">;
+
 export function rowsToAnalytics(
   initialBalance: string,
   members: string[],
-  rows: { id: number; type: string; depositorName: string | null; amount: string; date: string }[],
+  rows: TransactionRow[],
   owner?: string | null,
   biannualLimit?: string | null,
   annualInterestRate?: string | null,
@@ -307,12 +322,46 @@ export function rowsToAnalytics(
     id: r.id,
     type: r.type,
     depositorName: r.depositorName,
+    recipientName: r.recipientName,
     amount: parseFloat(r.amount),
     date: parseDateOnly(r.date),
   }));
   const limit = biannualLimit == null ? null : parseFloat(biannualLimit);
   const rate = annualInterestRate == null ? DEFAULT_ANNUAL_INTEREST_RATE : parseFloat(annualInterestRate);
   return computeAnalytics(parseFloat(initialBalance), members, txns, owner, limit, rate);
+}
+
+/** What a member can give away: the lower of their share on that date and their share now. */
+export function availableToTransfer(
+  initialBalance: string,
+  members: string[],
+  rows: TransactionRow[],
+  owner: string | null,
+  name: string,
+  date: string,
+): number {
+  const shareOf = (txns: TransactionRow[]) =>
+    rowsToAnalytics(initialBalance, members, txns, owner).contributors.find(c => c.name === name)?.totalValue ?? 0;
+  // Round down, so nobody can send a fraction of a cent they don't have.
+  const share = Math.min(shareOf(rows.filter(r => r.date <= date)), shareOf(rows));
+  return Math.max(0, Math.floor(roundToCents(share * 100)) / 100);
+}
+
+/** Returns why a transfer can't be saved, or null if it is fine. */
+export async function transferError(
+  accountId: number,
+  transfer: { depositorName?: string | null; recipientName?: string | null; amount: string; date: string },
+  editingId?: number,
+): Promise<string | null> {
+  const account = await db.query.accounts.findFirst({ where: eq(accounts.id, accountId), with: { transactions: true } });
+  if (!account) return "Account not found";
+  const { depositorName: from, recipientName: to, amount, date } = transfer;
+  if (!from || !to || from === to || !account.members.includes(from) || !account.members.includes(to)) {
+    return "Pick two different members of this account.";
+  }
+  const others = account.transactions.filter(t => t.id !== editingId);
+  const available = availableToTransfer(account.initialBalance, account.members, others, account.owner, from, date);
+  return Number(amount) > available ? `${from} only has ${formatCurrency(available)} to transfer.` : null;
 }
 
 export async function getAllAccounts(): Promise<AccountWithAnalytics[]> {
@@ -376,23 +425,16 @@ export async function getTransactions(accountId: number) {
   });
 }
 
-export async function createTransaction(data: {
-  accountId: number;
-  type: "deposit" | "interest";
-  depositorName?: string | null;
-  amount: string;
-  date: string;
-}) {
+export async function getTransaction(id: number) {
+  return db.query.transactions.findFirst({ where: eq(transactions.id, id) });
+}
+
+export async function createTransaction(data: InsertTransaction) {
   const [txn] = await db.insert(transactions).values(data).returning();
   return txn;
 }
 
-export async function updateTransaction(id: number, data: {
-  type?: "deposit" | "interest";
-  depositorName?: string | null;
-  amount?: string;
-  date?: string;
-}) {
+export async function updateTransaction(id: number, data: UpdateTransaction) {
   const [txn] = await db.update(transactions).set(data).where(eq(transactions.id, id)).returning();
   return txn;
 }

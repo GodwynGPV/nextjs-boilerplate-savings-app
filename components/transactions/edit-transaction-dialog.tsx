@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { TransferForm, type TransferData } from "./transfer-form";
 import { useUpdateTransaction } from "@/hooks/use-transactions";
 import type { Transaction } from "@/lib/db/schema";
 
@@ -73,6 +74,12 @@ export function EditTransactionDialog({ accountId, transaction, members }: Props
     });
   }
 
+  function onTransferSubmit(data: TransferData) {
+    mutate({ id: transaction.id, data }, {
+      onSuccess: () => setOpen(false),
+    });
+  }
+
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
@@ -85,7 +92,20 @@ export function EditTransactionDialog({ accountId, transaction, members }: Props
           <DialogTitle>Edit Transaction</DialogTitle>
         </DialogHeader>
 
-        {transaction.type === "deposit" ? (
+        {transaction.type === "transfer" ? (
+          <TransferForm
+            members={members}
+            defaultValues={{
+              depositorName: transaction.depositorName ?? "",
+              recipientName: transaction.recipientName ?? "",
+              amount: transaction.amount,
+              date: transaction.date,
+            }}
+            submitLabel="Save Changes"
+            isPending={isPending}
+            onSubmit={onTransferSubmit}
+          />
+        ) : transaction.type === "deposit" ? (
           <form onSubmit={depositForm.handleSubmit(onDepositSubmit)} className="space-y-4 pt-2">
             <div className="space-y-2">
               <Label>Depositor</Label>

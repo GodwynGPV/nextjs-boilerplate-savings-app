@@ -25,8 +25,10 @@ export const accounts = pgTable("accounts", {
 export const transactions = pgTable("transactions", {
   id: serial("id").primaryKey(),
   accountId: integer("account_id").notNull(),
-  type: text("type", { enum: ["deposit", "interest"] }).notNull(),
+  type: text("type", { enum: ["deposit", "interest", "transfer"] }).notNull(),
+  // For a transfer, depositorName is who the money comes from and recipientName who gets it.
   depositorName: text("depositor_name"),
+  recipientName: text("recipient_name"),
   amount: numeric("amount", { precision: 12, scale: 2 }).notNull(),
   date: date("date").notNull(),
   createdAt: timestamp("created_at").defaultNow(),
@@ -60,11 +62,13 @@ export const insertTransactionSchema = createInsertSchema(transactions)
     amount: amountSchema,
     date: dateSchema,
     depositorName: z.string().nullable().optional(),
+    recipientName: z.string().nullable().optional(),
   });
 
 export const updateTransactionSchema = z.object({
-  type: z.enum(["deposit", "interest"]).optional(),
+  type: z.enum(["deposit", "interest", "transfer"]).optional(),
   depositorName: z.string().nullable().optional(),
+  recipientName: z.string().nullable().optional(),
   amount: amountSchema.optional(),
   date: dateSchema.optional(),
 }).refine(hasChanges, "Nothing to update");
@@ -96,6 +100,8 @@ export interface AccountAnalytics {
   contributors: {
     name: string;
     totalContributed: number;
+    /** Received from other members minus sent to them. */
+    netTransfers: number;
     ownershipPercentage: number;
     allocatedInterest: number;
     totalValue: number;

@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { TransferForm, type TransferData } from "./transfer-form";
 import { useCreateTransaction } from "@/hooks/use-transactions";
 import { toISODateString } from "@/lib/utils";
 
@@ -71,6 +72,12 @@ export function AddTransactionDialog({ accountId, members }: Props) {
     });
   }
 
+  function onTransferSubmit(data: TransferData) {
+    mutate({ type: "transfer", ...data }, {
+      onSuccess: () => setOpen(false),
+    });
+  }
+
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>
@@ -84,6 +91,7 @@ export function AddTransactionDialog({ accountId, members }: Props) {
           <TabsList className="w-full">
             <TabsTrigger value="deposit" className="flex-1">Deposit</TabsTrigger>
             <TabsTrigger value="interest" className="flex-1">Interest</TabsTrigger>
+            {members.length > 1 && <TabsTrigger value="transfer" className="flex-1">Transfer</TabsTrigger>}
           </TabsList>
 
           <TabsContent value="deposit">
@@ -142,6 +150,16 @@ export function AddTransactionDialog({ accountId, members }: Props) {
                 {isPending ? "Adding…" : "Add Interest"}
               </Button>
             </form>
+          </TabsContent>
+
+          <TabsContent value="transfer">
+            <TransferForm
+              members={members}
+              defaultValues={{ depositorName: "", recipientName: "", amount: "", date: today }}
+              submitLabel="Add Transfer"
+              isPending={isPending}
+              onSubmit={onTransferSubmit}
+            />
           </TabsContent>
         </Tabs>
       </DialogContent>

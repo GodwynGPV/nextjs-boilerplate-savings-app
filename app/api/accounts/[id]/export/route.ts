@@ -17,11 +17,12 @@ export async function GET(
   if (!account) return Response.json({ error: "Not found" }, { status: 404 });
 
   const rows = [
-    ["Date", "Type", "Depositor", "Amount (PHP)"],
+    ["Date", "Type", "Depositor", "Transferred To", "Amount (PHP)"],
     ...transactions.map(t => [
       t.date,
       t.type,
       t.depositorName ?? "",
+      t.recipientName ?? "",
       t.amount,
     ]),
   ];

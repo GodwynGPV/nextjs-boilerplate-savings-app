@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { parseId } from "@/lib/parse-id";
-import { deleteTransaction, updateTransaction } from "@/lib/db/queries";
+import { deleteTransaction, getTransaction, transferError, updateTransaction } from "@/lib/db/queries";
 import { updateTransactionSchema } from "@/lib/db/schema";
 
 export async function PATCH(
@@ -13,6 +13,13 @@ export async function PATCH(
   const parsed = updateTransactionSchema.safeParse(body);
   if (!parsed.success) {
     return Response.json({ error: parsed.error.flatten() }, { status: 400 });
+  }
+  const existing = await getTransaction(id);
+  if (!existing) return Response.json({ error: "Not found" }, { status: 404 });
+  const updated = { ...existing, ...parsed.data };
+  if (updated.type === "transfer") {
+    const error = await transferError(existing.accountId, updated, id);
+    if (error) return Response.json({ error }, { status: 400 });
   }
   const txn = await updateTransaction(id, parsed.data);
   if (!txn) return Response.json({ error: "Not found" }, { status: 404 });
