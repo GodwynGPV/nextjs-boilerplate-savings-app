@@ -11,7 +11,8 @@ import { BiannualLimitCard } from "@/components/stats/biannual-limit-card";
 import { BiannualLog } from "@/components/stats/biannual-log";
 import { ProjectedInterestCard } from "@/components/stats/projected-interest-card";
 import { OwnershipChart } from "@/components/charts/ownership-chart";
-import { ContributionChart } from "@/components/charts/contribution-chart";
+import { BalanceChart } from "@/components/charts/balance-chart";
+import { ProjectedSplitChart } from "@/components/charts/projected-split-chart";
 import { AddTransactionDialog } from "@/components/transactions/add-transaction-dialog";
 import { TransactionHistory } from "@/components/transactions/transaction-history";
 import { useAccount, useDeleteAccount, useUpdateAccount } from "@/hooks/use-accounts";
@@ -408,11 +409,14 @@ function AccountView({
             info="Average of each month's average daily balance so far this year. The projected interest is based on this."
           />
         </div>
+        {!analytics.projectedInterest.isPaid && (
+          <ProjectedSplitChart projection={analytics.projectedInterest} owner={account.owner} />
+        )}
       </CollapsibleSection>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <OwnershipChart analytics={analytics} />
-        <ContributionChart analytics={analytics} />
+        <BalanceChart analytics={analytics} />
       </div>
 
       <BiannualLog

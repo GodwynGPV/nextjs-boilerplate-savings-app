@@ -86,7 +86,11 @@ describe("transfers between members", () => {
   });
 
   it("changes nothing about the account itself", () => {
-    const strip = (r: Row[]) => ({ ...rowsToAnalytics("0", ["A", "B"], r, null, "500"), contributors: null });
+    // Everything except the per-person figures, which are meant to change.
+    const strip = (r: Row[]) => {
+      const all = rowsToAnalytics("0", ["A", "B"], r, null, "500");
+      return { ...all, contributors: null, projectedInterest: { ...all.projectedInterest, split: null } };
+    };
     expect(strip(moved)).toEqual(strip(rows));
   });
 
@@ -177,4 +181,39 @@ it("shows each person's deposits after transfers, so chart and ownership line up
   // Giving away interest too comes out of the interest bar, never below zero.
   const [, drained] = rowsToAnalytics("0", ["A", "B"], [...rows, transfer("B", "A", "4", "2026-03-02", 5)]).contributors;
   expect(drained).toMatchObject({ depositsOwned: 0, interestOwned: 6, totalValue: 6 });
+});
+
+describe("projected interest split and manual amount", () => {
+  const rows = [deposit("A", "300", "2026-01-01", 1), deposit("B", "100", "2026-01-01", 2)];
+  const project = (owner: string | null, manual?: { amount: string | null; year: number | null }) =>
+    rowsToAnalytics("0", ["A", "B"], rows, owner, null, "0.1", undefined, manual).projectedInterest;
+
+  it("splits the estimate the way a real payout would be", () => {
+    const p = project("B", { amount: "100", year: 2026 });
+    expect(p.split).toEqual([
+      { name: "A", fromSavings: 52.5, ownerCut: 0, total: 52.5 },
+      { name: "B", fromSavings: 17.5, ownerCut: 30, total: 47.5 },
+    ]);
+    const paid = rowsToAnalytics("0", ["A", "B"], [...rows, interest("100", "2026-05-15", 3)], "B").contributors;
+    expect(paid.map(c => c.allocatedInterest)).toEqual(p.split.map(s => s.total));
+  });
+
+  it("has no owner cut without an owner, and adds up to the estimate", () => {
+    const p = project(null);
+    expect(p.split.every(s => s.ownerCut === 0)).toBe(true);
+    expect(p.split.reduce((s, m) => s + m.total, 0)).toBeCloseTo(p.amount);
+  });
+
+  it("counts this year as paid only once a July to December payout is recorded", () => {
+    vi.setSystemTime(new Date("2026-12-31T04:00:00Z"));
+    const paid = (date: string) => rowsToAnalytics("0", ["A", "B"], [...rows, interest("10", date, 3)]).projectedInterest.isPaid;
+    expect(paid("2026-01-10")).toBe(false);
+    expect(paid("2026-12-31")).toBe(true);
+  });
+
+  it("uses a manual amount only for the year it was entered", () => {
+    expect(project(null, { amount: "100", year: 2026 })).toMatchObject({ amount: 100, isManual: true, annualRate: 0.25 });
+    expect(project(null, { amount: "100", year: 2025 })).toMatchObject({ isManual: false, annualRate: 0.1 });
+    expect(project(null, { amount: null, year: null }).amount).toBeCloseTo(40);
+  });
 });
